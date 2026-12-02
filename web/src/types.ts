@@ -7,7 +7,7 @@ export interface Channel {
 export interface Palette {hex:string; dark:string; light:string; coverage:number}
 export interface Profile extends Channel {palette: Palette[]}
 export interface Root {id:string;path:string;permissions:string[]}
-export interface Settings {
+export interface Settings {tray_enabled:boolean;
   revision:number; roots:Root[]|null; ffmpeg_path:string; ffprobe_path:string
   default_channel:string; switcher:'dots'|'list'|'grid'; startup_view:View
   order:string; default_muted:boolean; skip_silence:boolean; auto_update:boolean
@@ -18,7 +18,7 @@ export interface Status {
   owner:boolean; can_control:boolean; csrf:string; logged_in:boolean; insecure_lan:boolean; has_bili_csrf:boolean
   account_gen:number; main_cooldown_sec:number; live_cooldown_sec:number; uid?:string; name?:string; face?:string; vip?:number
 }
-export interface Capabilities {ffmpeg:boolean;ffprobe:boolean;os:string;version:string;build_time:string;active_children?:number}
+export interface Capabilities {tray_available?:boolean;tray_active?:boolean;ffmpeg:boolean;ffprobe:boolean;os:string;version:string;build_time:string;active_children?:number}
 export interface Part {uid:string;bvid:string;cid:string;title:string;category:string;duration_sec:number;published_at:number;activity:number}
 export type Program=Part&{start_at:number}
 export interface Revision {revision_id:string;parts:Part[];activation_epoch:number;total_cycle_sec:number}
@@ -29,8 +29,9 @@ export interface Emoji {emoticon_unique:string;emoji:string;url:string;perm:numb
 export type MediaRef={kind:'bilibili';uid:string;bvid:string;cid:string}|{kind:'local_recording';recording_id:string;fragment_id:string;media_revision:string}
 export interface Candidate {candidate_id:string;start_ms:number;end_ms:number;track:'chapter'|'overlay';kind:string;title:string;source:string;confidence:number;evidence:string[]}
 export interface Annotation {revision:number;chapters:Candidate[];overlays:Candidate[];marks_ms:number[];undo_stack:unknown[]}
-export interface Job {id:string;phase:string;progress:number;error?:string;run?:{run_id:string;candidates:Candidate[]}}
-export interface Update {available:boolean;releases:{version:string;body:string}[];download_url:string}
+export interface AnalysisRun {run_id:string;missing_inputs:string[];preset_name:string;raw_observations:{silences:{start_ms:number;end_ms:number}[];freezes:{start_ms:number;end_ms:number}[];comments:number[];danmaku_bins_15s:number[]};candidates:Candidate[]}
+export interface Job {stage?:string; id:string;phase:string;progress:number;error?:string;run?:AnalysisRun}
+export interface Update {verified_install?:boolean;available:boolean;releases:{version:string;body:string}[];download_url:string}
 export const partId = (part:Part) => part.bvid+'_'+part.cid
 export const timestamp = (sec:number) => {
   if (!Number.isFinite(sec)) return '00:00'

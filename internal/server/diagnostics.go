@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"echocast/internal/buildinfo"
 	"echocast/internal/media"
 	"echocast/internal/store"
+	"echocast/internal/updater"
 )
 
 type diagnosticInput struct {
@@ -183,7 +185,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"preview_id": id, "payload": payload})
 }
 
-const releasePage = "https://github.com/Siilent-Sea/EchoCast/releases"
+const releasePage = updater.ReleasePage
 
 type release struct {
 	Tag        string `json:"tag_name"`
@@ -211,6 +213,20 @@ func versionParts(raw string) ([3]int, bool) {
 	return nums, true
 }
 func (s *Server) updates(w http.ResponseWriter, r *http.Request) {
+	verify, cancelCheck := context.WithTimeout(r.Context(), 5*time.Second)
+	_, signed, err := s.updater.Check(verify)
+	cancelCheck()
+	if err == nil {
+		_, assetErr := signed.Asset(runtime.GOOS, runtime.GOARCH)
+		available := signed.Newer(buildinfo.Version)
+		releases := []release{}
+		if available {
+			releases = append(releases, release{Version: signed.Version, Notes: strings.Join(signed.Notes, "\n")})
+		}
+		write(w, 200, map[string]any{"available": available, "releases": releases, "verified_install": available && assetErr == nil && owner(r) && s.cfg.ApplyUpdate != nil,
+			"download_url": releasePage})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	client := &http.Client{Transport: media.NewTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

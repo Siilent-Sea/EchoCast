@@ -1,0 +1,10 @@
+.git
+.github
+.smoke-*
+dist
+web/dist
+web/node_modules
+node_modules
+data
+*.log
+__pycache__

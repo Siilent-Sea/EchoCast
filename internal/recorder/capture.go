@@ -21,6 +21,7 @@ import (
 )
 
 type Dependencies struct {
+	Now      func() time.Time
 	DataDir  string
 	Index    *store.Document[Index]
 	Settings func() (Settings, []Room)
@@ -45,22 +46,23 @@ type session struct {
 	stopping       bool
 }
 type Manager struct {
-	scanMu      sync.Mutex
-	scannedAt   time.Time
-	scannedRoot string
-	scanned     map[string]StoredFragment
-	dep         Dependencies
-	ctx         context.Context
-	cancel      context.CancelFunc
-	mu          sync.Mutex
-	active      map[string]*session
-	state       map[string]Status
-	suppressed  map[string]bool
-	wait        sync.WaitGroup
-	closed      bool
-	seek        media.SeekCache
-	hooks       chan hook
-	logs        []LogEntry
+	updateBlocked bool
+	scanMu        sync.Mutex
+	scannedAt     time.Time
+	scannedRoot   string
+	scanned       map[string]StoredFragment
+	dep           Dependencies
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex
+	active        map[string]*session
+	state         map[string]Status
+	suppressed    map[string]bool
+	wait          sync.WaitGroup
+	closed        bool
+	seek          media.SeekCache
+	hooks         chan hook
+	logs          []LogEntry
 }
 type hook struct {
 	cfg   Settings
@@ -75,6 +77,9 @@ type LogEntry struct {
 
 func New(ctx context.Context, d Dependencies) *Manager {
 	ctx, cancel := context.WithCancel(ctx)
+	if d.Now == nil {
+		d.Now = time.Now
+	}
 	if d.Disk == nil {
 		d.Disk = store.Disk
 	}
@@ -174,7 +179,7 @@ func (m *Manager) Start(room Room, automated bool) error {
 		return err
 	}
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.updateBlocked {
 		m.mu.Unlock()
 		return context.Canceled
 	}
@@ -370,7 +375,7 @@ func (m *Manager) reserve(s *session, cfg Settings, room Room, source Source) (S
 		}
 		id := store.ID()[:32]
 		item = StoredFragment{Fragment: Fragment{ID: id, RecordingID: rec, FragmentID: d.NextFragment, Room: room.ID, Title: source.Title,
-			Started: time.Now(), State: "writing", SidecarState: "opening"}, RootPathID: cfg.Root, RelativeDir: path.Dir(relative), Basename: path.Base(relative),
+			Started: m.dep.Now(), State: "writing", SidecarState: "opening"}, RootPathID: cfg.Root, RelativeDir: path.Dir(relative), Basename: path.Base(relative),
 			MediaName: "." + id + ".flv.part", SidecarName: "." + id + ".xml.part"}
 		if d.Fragments == nil {
 			d.Fragments = map[string]StoredFragment{}
@@ -554,7 +559,7 @@ func (m *Manager) sidecar(ctx context.Context, root *os.Root, item StoredFragmen
 			if e.Type != "DANMU_MSG" || e.Text == "" {
 				continue
 			}
-			ms := max(0, time.Since(item.Started).Milliseconds())
+			ms := max(0, m.dep.Now().Sub(item.Started).Milliseconds())
 			node := struct {
 				XMLName xml.Name `xml:"d"`
 				Params  string   `xml:"p,attr"`
@@ -689,3 +694,16 @@ func (m *Manager) recover() {
 		dir.Close()
 	}
 }
+
+// BlockForUpdate atomically refuses a restart during capture or finalization
+// and prevents any new admissions between the check and ordered shutdown.
+func (m *Manager) BlockForUpdate() (func(), bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.updateBlocked || len(m.active) != 0 {
+		return nil, false
+	}
+	m.updateBlocked = true
+	return func() { m.mu.Lock(); m.updateBlocked = false; m.mu.Unlock() }, true
+}
+func (m *Manager) ActiveCount() int { m.mu.Lock(); defer m.mu.Unlock(); return len(m.active) }

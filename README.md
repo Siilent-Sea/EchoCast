@@ -1,6 +1,6 @@
-# EchoCast · 回声电台
+# EchoCast 1.0 · 回声电台
 
-EchoCast 是本地优先的 B 站录播电台与直播工作台。M2 加入歌单、多画面、弹幕台、录制、导出、动态和观看档案。添加自己的创作者后，录播电台按固定时间轴播放，节目单可预览未来 24 小时、72 小时或完整轮播周期。直播间、弹幕和录播共用浏览器标签页内的播放器控制。应用初次运行时没有频道、账号或节目目录。
+EchoCast 是本地优先的 B 站录播电台与直播工作台。提供歌单、九画面监看、弹幕台、持久在线录制、媒体导出、动态和观看档案。四信号分析会把建议送入可撤销的审核流程。添加自己的创作者后，录播电台按固定时间轴播放，节目单可预览未来 24 小时、72 小时或完整轮播周期。直播间、弹幕和录播共用浏览器标签页内的播放器控制。应用初次运行时没有频道、账号或节目目录。
 
 ## 构建与运行
 
@@ -13,7 +13,7 @@ export ECHOCAST_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 (cd web && pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build)
 mkdir -p dist
 CGO_ENABLED=0 go build \
-  -ldflags "-X echocast/internal/buildinfo.Version=0.2.0 -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME" \
+  -ldflags "-X echocast/internal/buildinfo.Version=1.0.0 -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME" \
   -o dist/echocast ./cmd/echocast
 ./dist/echocast
 ```
@@ -26,6 +26,7 @@ CGO_ENABLED=0 go build \
 | `--host 127.0.0.1` 或 `::1` | 仅允许本机访问 |
 | `--host 0.0.0.0` 或 `::` | 开启局域网访问，终端显示配对密钥并在找到局域网 IPv4 地址时显示 URL 和二维码 |
 | `--port 端口` | 指定起始端口，`0` 为自动分配 |
+| `--bookmark "echocast://open?view=recorder"` | 打开指定工作台的本机书签 |
 | `--no-browser` | 启动时跳过浏览器 |
 | `--no-auto-exit` | 即使浏览器没有连接也继续运行，局域网模式自动使用此行为 |
 | `--stop` | 使用同一资料目录的实例身份和控制令牌结束服务 |
@@ -45,16 +46,48 @@ CGO_ENABLED=0 go build \
 - 直播可按浏览器选择 WS-FLV 或 HLS，带独立弹幕、表情和快捷短语。重复发送由当前标签管理，后台强制最短一秒间隔。
 - 设置中可授权具体的本地媒体文件夹，浏览并分析其中的音频或视频。关于页显示实际轮播周期、工具能力、构建时间、发布检查和本地诊断。
 
-## M2 工作台
+## 工作台
 
 - **歌单**可导入视频、系列、合集与收藏夹。收藏夹在播放时才解析分 P。歌单支持收藏、批量改标签或移动、按筛选播放、记忆进度，以及带 LRCLIB 时间轴的音乐模式。
 - **多画面**最多放置九路直播，可重排、缩放、聚焦或独听。隐藏画面会释放播放器资源。双流同步只在画面相关性足够时给出估计，并可调整领先流或手动微调。
 - **弹幕台**提供实时弹幕、醒目留言、点歌队列、付费礼物统计和观众名册。点歌队列管理顺序与状态。
 - **录制台**使用已授权的输出目录，可配自动录制、切段、空间预留、文件名模板和 Webhook。浏览器断开后录制继续。关闭服务会请求 FFmpeg 收尾，再写入清单。录制文件可按关键帧跳转，随视频显示 XML 弹幕。Safari 可使用 FFmpeg 转封装成分片 MP4。
+- **四信号分析**从录播标注抽屉启动。结合音量、关键帧画面变化、分 P 评论时间戳和弹幕密度。能量曲线使用 15 秒分箱，提示缺失信号。切换预设复用已缓存的观测。审核中可接受、拒绝、拆分、合并或撤销。静帧与弹幕热度本身不会产生自动跳过区间。
 - **片段与封面导出**从录播的章节和当前时间进入。片段可选择关键帧对齐或精确重编码。16:9 与 3:4 封面只在确认后写入授权目录。
 - **动态与观看档案**按当前创作者显示 B 站及可选微博动态、开播日历和每日粉丝采样。个人观看档案由本机所有者使用当前 B 站账号查询，显示已扫描范围。外部查询失败会在对应页面显示状态。
 
 在设置中授权包含读取、浏览及输出权限的目录，再到录制台选择目录。启用 `keep_alive_for_auto_record` 时，已启用的自动录制监视可以在无浏览器标签时继续运行。
+
+## 局域网与 Docker
+
+启动 `./dist/echocast --host 0.0.0.0 --no-browser --no-auto-exit` 后使用终端显示的配对地址。局域网浏览器有独立权限，修改操作须显式启用 `--lan-allow-control`。使用 TLS 时可配置 `--tls-cert` 与 `--tls-key`，或由保留 Host 的反代终止 TLS。
+
+```sh
+docker compose config -q
+docker compose up --build
+```
+
+容器使用 UID/GID `10001` 和独立的 `/data`、`/recordings` 卷。默认只发布到宿主 `127.0.0.1:17321`。局域网发布另设 `ECHOCAST_BIND_IP` 与 `ECHOCAST_ALLOWED_HOSTS`。配对密钥见容器日志。已挂载的录制卷仍需从容器内的本机管理接口授权 `/recordings`，输入与输出继续受根目录权限约束。容器更新由部署方替换镜像。
+
+## 桌面包装、书签与签名更新
+
+- macOS 的 DMG 内含 EchoCast.app、原生托盘与书签启动器。Windows ZIP 包含可执行文件及托盘助手。Linux tarball 使用带 `desktop` 标签的纯 Go 程序，托盘由兼容 StatusNotifierItem 的桌面会话承载。
+- 设置与录制台共用托盘开关。托盘提供打开控制台、录制数量、打开录制目录、安全停止并退出。无托盘的系统仍可用浏览器管理。
+- 本机设置可创建启动快捷方式或直连 HTTP 书签。Windows 读取当前用户桌面重定向。注册后可用 `echocast://open?view=radio` 进入指定工作台。
+- 仓库的发布流程将生产公钥编入二进制，生成 `SHA256SUMS` 与 Ed25519 签名的 `version.json`。发布配置使用变量 `ECHOCAST_RELEASE_PUBLIC_KEY` 和秘密 `ECHOCAST_RELEASE_SIGNING_KEY`。两者分别是 Base64 原始公钥与签名种子或私钥。
+- 用户在更新弹窗确认后才下载并重启。服务校验来源、签名、平台、大小和 SHA-256。录制期间拒绝重启，验证后的替换由独立助手持锁完成，启动失败会恢复旧二进制。没有配置公钥的本地构建可使用发布页。
+
+完成前端构建后，从同一工作区打包。macOS 目标需要相应 SDK 和 Swift 编译器。
+
+```sh
+ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh darwin arm64 dist/release
+ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh windows amd64 dist/release
+ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh linux amd64 dist/release
+```
+
+## Android WebView 接入
+
+[Android 示例](packaging/android/EchoCastActivity.kt) 演示宿主应用从本机 ABI 的可执行目录启动服务，使用应用私有 `filesDir/echocast` 和 `--no-auto-exit`。WebView 仅打开 `127.0.0.1`，等待 `/api/v1/health` 返回 `200` 后加载页面。宿主应用需要提供兼容目标 ABI 的可执行文件、声明 `INTERNET` 权限，并引用 [网络安全配置](packaging/android/network_security_config.xml) 来允许环回 HTTP。Android 示例可作为宿主控件接入，浏览器移动端测试覆盖 `390×844` 视口。
 
 ## 存储与媒体边界
 
@@ -67,20 +100,21 @@ CGO_ENABLED=0 go build \
 | `store/annotations/` / `store/recordings_index.json` | 持久化章节、已应用决定、本地媒体身份与录制分段清单 |
 | `store/playlists.json` / `store/song_tags_override.json` | 可编辑歌单、收藏、自定义标签与标签覆盖 |
 | `store/follower_history/` / `store/rosters.json` | 每日粉丝采样与自定义团体名录 |
-| `cache/` | 可重建的节目、抓取进度、头像色板与分析观测 |
+| `cache/` | 可重建的节目、抓取进度、头像色板、分析原始观测与临时重播转封装 |
 | `logs/` / `feedback/` | 轮转日志以及经所有者预览确认的本地报告 |
 
 Go 服务负责 `/api/v1/`、媒体中转与 WebSocket。媒体地址由服务端解析为临时句柄。浏览器访问经过同源代理的清单和媒体，FFmpeg 通过本地媒体描述符或受限的循环地址读取输入。分析任务由服务管理，切换页面后仍能运行，标注通过版本检查和原子写入保留。有关阶段范围和协议字段，见 [SPEC.md](./docs/SPEC.md)。
 
 ## 验证
 
-在仓库根目录运行。以下示例为构建缓存和测试临时文件指定工作区目录。需要本机的 FFmpeg、FFprobe 和 Python 3。
+在仓库根目录运行。以下示例为构建缓存和测试临时文件指定工作区目录。需要带 H.264/AAC 支持的 FFmpeg、FFprobe 和 Python 3。Playwright 使用工作区内的浏览器缓存。
 
 ```sh
-mkdir -p .smoke-build/{tmp,gocache,gomod,pnpm,xdg}
+mkdir -p .smoke-build/{tmp,gocache,gomod,pnpm,xdg,browsers}
 export TMPDIR="$PWD/.smoke-build/tmp" GOTMPDIR="$PWD/.smoke-build/tmp"
 export GOCACHE="$PWD/.smoke-build/gocache" GOMODCACHE="$PWD/.smoke-build/gomod"
 export XDG_CACHE_HOME="$PWD/.smoke-build/xdg" npm_config_store_dir="$PWD/.smoke-build/pnpm"
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.smoke-build/browsers" PYTHONDONTWRITEBYTECODE=1
 go vet ./...
 go test -race -count=1 ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
@@ -88,9 +122,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
 (cd web && node --test tests/m2.test.mjs)
 python3 scripts/smoke_m1.py
 CGO_ENABLED=0 go build -tags m2smoke -o .smoke-build/echocast ./cmd/echocast
-PYTHONDONTWRITEBYTECODE=1 python3 scripts/smoke_m2.py .smoke-build/echocast
+python3 scripts/smoke_m2.py .smoke-build/echocast
+python3 scripts/bench_segments.py .smoke-build/echocast
+(cd web && pnpm exec playwright install chromium firefox webkit)
+(cd web && ECHOCAST_E2E_BINARY=.smoke-build/echocast pnpm exec playwright test)
 ```
 
 Go 单元测试可在缺少嵌入式网页时使用 `go test ./internal/...`。冒烟检查使用临时端口与合成音视频，并在退出时清理测试资料目录。M2 的 `m2smoke` 构建标签只用于接入本机合成上游，发行构建使用上节的构建命令。
+
+验收后可删除 `.smoke-build/` 与 `.smoke-m3-e2e/`，后者会保留失败的浏览器跟踪记录。
 
 MIT 许可见 [LICENSE](./LICENSE)。

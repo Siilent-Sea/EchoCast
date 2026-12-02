@@ -52,7 +52,7 @@ func (e *events) arm(delay time.Duration) {
 	e.timer = time.AfterFunc(delay, func() {
 		e.mu.Lock()
 		valid := !e.closed && len(e.clients) == 0 && e.epoch == epoch
-		if valid && (e.server.ff.Recording() || e.server.recorder != nil && e.server.recorder.Hold()) {
+		if valid && (e.server.ff.Recording() || e.server.tray != nil && e.server.tray.Active() || e.server.recorder != nil && e.server.recorder.Hold()) {
 			e.arm(15 * time.Second)
 			valid = false
 		}
@@ -78,7 +78,7 @@ func (e *events) publish(topic string, data any) {
 	defer e.mu.Unlock()
 	for c := range e.clients {
 		if c.topics[topic] {
-			if job, ok := data.(segments.Job); ok && job.Ref.Kind == "local_recording" && !c.owner {
+			if job, ok := data.(segments.Job); ok && (job.Generation != e.server.Bili.Generation() || job.Ref.Kind == "local_recording" && !c.owner) {
 				continue
 			}
 			e.deliver(c, message{Topic: topic, Data: data})

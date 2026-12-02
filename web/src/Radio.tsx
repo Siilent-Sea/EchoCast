@@ -7,7 +7,7 @@ import {mse} from './media'
 import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
-import {partId,timestamp,type Annotation,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
+import {partId,timestamp,type Annotation,type AnalysisRun,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
 import type {Key,T} from './i18n'
 
 export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
@@ -55,6 +55,7 @@ export function Radio(p:Props){
  const [songStarts,setSongStarts]=useState<Record<string,number>>({})
  const [override,setOverride]=useState<{part:Part;label:string}>()
  const [loadingOverride,setLoadingOverride]=useState(false)
+ const [signalRun,setSignalRun]=useState<{ref:string;run:AnalysisRun}>()
  const [exportMode,setExportMode]=useState<'clips'|'cover'>()
  const [annotation,setAnnotation]=useState<{key:string;value:Annotation}>()
  const video=useRef<HTMLVideoElement>(null)
@@ -116,6 +117,14 @@ export function Radio(p:Props){
  },[songs,revision?.revision_id])
  const annotationPath=part?'/annotations/'+id+query({uid:part.uid}):''
  useEffect(()=>{
+  if(!part)return
+  const controller=new AbortController()
+  const media_ref=JSON.stringify({kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid})
+  void api<AnalysisRun>('/segments/latest'+query({media_ref}),'GET',undefined,controller.signal)
+   .then(run=>{if(!controller.signal.aborted)setSignalRun({ref:id,run})}).catch(()=>{})
+  return()=>controller.abort()
+ },[part?.uid,id])
+ useEffect(()=>{
   if(!annotationPath)return
   const c=new AbortController()
   void api<Annotation>(annotationPath,'GET',undefined,c.signal).then(value=>{
@@ -135,7 +144,7 @@ export function Radio(p:Props){
   if(item&&video.current?.readyState)setItem({...item,offset:video.current.currentTime,serial:++serial.current})
   setSongs(!songs);save('song-only',!songs)
  }
- const source=(signal:AbortSignal,qn:number,preferMSE:number)=>{
+ const source=(signal:AbortSignal,qn:number,preferMSE:number,fresh=false)=>{
   if(!part)return Promise.reject(new Error('program_unavailable'))
   return api<Plan>('/radio/playplan'+query({uid:part.uid,part_id:id,revision_id:pinned?.revision_id||'',qn,mse:preferMSE}),'GET',undefined,signal)
  }
@@ -222,12 +231,12 @@ export function Radio(p:Props){
   <div className="section-title"><h2><ListMusic size={18}/>{t('upcoming')}</h2><button className="icon" aria-label={t('close')} onClick={()=>p.setRight(false)}><ChevronRight size={19}/></button></div>
   <div className="queue">
    {upcoming.map((c,i)=><button className="queue-row" key={partId(c)} onClick={()=>pinned&&onPlay(c,0,pinned,'manualOffset')}>
-    <span className="queue-index">{String(i+1).padStart(2,'0')}</span><span>{c.title}<small>{c.category} · {timestamp(c.duration_sec)}</small></span>
+    <span className="queue-index">{String(i+1).padStart(2,'0')}</span><span>{c.title}<small>{[c.category,timestamp(c.duration_sec)].filter(Boolean).join(' · ')}</small></span>
    </button>)}
   </div>
  </section>
- return <main className={'workbench '+(p.theater?'theater':'')}>
-  {!p.theater&&<div className="workspace-head"><div><p className="kicker"><AudioLines size={17}/> {t('radio')}</p><h1>{part?.title||t('radio')}</h1></div>
+ return <main className={'workbench radio-workbench '+(p.theater?'theater':'')}>
+  {!p.theater&&<div className="workspace-head"><div>{part&&<p className="kicker"><AudioLines size={17}/> {t('radio')}</p>}<h1 title={part?.title}>{part?.title||t('radio')}</h1></div>
    <div className="button-row"><button onClick={p.onRefresh} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button><button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button></div>
   </div>}
   {p.uids.length>1&&<p className="notice">{t('blended')} · {p.uids.length} {t('channels')}</p>}
@@ -238,12 +247,13 @@ export function Radio(p:Props){
    <div className="stage-main">
     <Player t={t} heading={part.title} subtitle={t(mode==='followClock'?'onAir':mode==='paused'?'paused':'manual')}
      theater={p.theater} onTheater={p.onTheater} controls={controls} video={video} defaultMuted={p.defaultMuted}
-     source={!songs||songIntervals.length?{key:String(item.serial)+':'+songs,offset:songs?songOffset(item):item.offset,load:async(signal,qn)=>{
+     energy={signalRun?.ref===id?signalRun.run.raw_observations.danmaku_bins_15s:undefined}
+     source={!songs||songIntervals.length?{key:String(item.serial)+':'+songs,offset:songs?songOffset(item):item.offset,load:async(signal,qn,fresh)=>{
       const prefer=mse()?1:0
-      try{return await source(signal,qn,prefer)}
-      catch(e){if(!prefer||signal.aborted)throw e;return source(signal,qn,0)}
+      try{return await source(signal,qn,prefer,fresh)}
+      catch(e){if(!prefer||signal.aborted)throw e;return source(signal,qn,0,true)}
      }}:undefined}
-     progressive={(signal,qn)=>source(signal,qn,0)}
+     progressive={(signal,qn)=>source(signal,qn,0,true)}
      offline={songs&&marks&&!songIntervals.length?t('noSongs'):undefined}
      onTime={timeChanged} onEnded={advance} onScrub={()=>setClockMode('manualOffset')} onPause={value=>{if(!value)hold.current=false;setClockMode(value?'paused':held.current)}}
      startPaused={hold.current} auto={auto} setAuto={value=>{setAuto(value);save('auto-advance',value)}} loop={loop} setLoop={value=>{setLoop(value);save('loop',value)}}/>
@@ -259,7 +269,7 @@ export function Radio(p:Props){
     {!p.theater&&chapters.length>0&&<div className="chip-row">{chapters.map(c=><button key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>{timestamp(c.start_ms/1000)} · {c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></button>)}</div>}
     {songs&&marks&&!songIntervals.length&&<button onClick={()=>nextSong(true)} disabled={!Object.keys(songStarts).length}>{t('nextSong')}</button>}
     {p.annotationOpen&&marks&&<Annotations key={annotationPath} path={annotationPath} media={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} set={marks}
-     setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} t={t} canEdit={p.canEdit} ffmpeg={p.ffmpeg}/>}
+     setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} onRun={run=>setSignalRun({ref:id,run})} t={t} canEdit={p.canEdit} ffmpeg={p.ffmpeg}/>}
    </div>
    {p.right&&queue}
   </div>}

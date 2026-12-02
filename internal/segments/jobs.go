@@ -24,8 +24,10 @@ var ErrBusy = errors.New("analysis queue full")
 var ErrUnavailable = errors.New("FFmpeg unavailable")
 
 type Parameters struct {
-	Noise   float64 `json:"noise_db"`
-	Silence float64 `json:"min_silence_sec"`
+	Noise       float64 `json:"noise_db"`
+	Silence     float64 `json:"min_silence_sec"`
+	FreezeNoise float64 `json:"freeze_noise,omitempty"`
+	Freeze      float64 `json:"min_freeze_sec,omitempty"`
 }
 type Input struct {
 	Open        func() (*os.File, error)
@@ -35,23 +37,27 @@ type Input struct {
 	DurationMS  int64
 }
 type Request struct {
+	Smart  bool       `json:"smart,omitempty"`
 	Ref    MediaRef   `json:"media_ref"`
 	Preset string     `json:"preset_name"`
 	Params Parameters `json:"params"`
 }
 type Job struct {
-	ID       string       `json:"id"`
-	Ref      MediaRef     `json:"media_ref"`
-	Phase    string       `json:"phase"`
-	Progress int          `json:"progress"`
-	Error    string       `json:"error,omitempty"`
-	Run      *AnalysisRun `json:"run,omitempty"`
+	Generation uint64       `json:"-"`
+	Stage      string       `json:"stage,omitempty"`
+	ID         string       `json:"id"`
+	Ref        MediaRef     `json:"media_ref"`
+	Phase      string       `json:"phase"`
+	Progress   int          `json:"progress"`
+	Error      string       `json:"error,omitempty"`
+	Run        *AnalysisRun `json:"run,omitempty"`
 }
 type jobEntry struct {
 	job    Job
 	cancel context.CancelFunc
 }
 type Jobs struct {
+	smart      SmartSources
 	mu         sync.Mutex
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -99,14 +105,24 @@ func (j *Jobs) Cancel(id string) bool {
 func parameters(req Request) (Parameters, error) {
 	switch req.Preset {
 	case "loose":
-		return Parameters{-45, 8}, nil
+		return Parameters{Noise: -45, Silence: 8, FreezeNoise: .003, Freeze: 15}, nil
 	case "standard":
-		return Parameters{-38, 4}, nil
+		return Parameters{Noise: -38, Silence: 4, FreezeNoise: .005, Freeze: 8}, nil
 	case "strict":
-		return Parameters{-32, 2}, nil
+		return Parameters{Noise: -32, Silence: 2, FreezeNoise: .008, Freeze: 4}, nil
 	case "custom":
 		if req.Params.Noise >= -100 && req.Params.Noise <= -5 && req.Params.Silence >= 0.25 && req.Params.Silence <= 120 {
-			return req.Params, nil
+			p := req.Params
+			if p.FreezeNoise == 0 {
+				p.FreezeNoise = .005
+			}
+			if p.Freeze == 0 {
+				p.Freeze = 8
+			}
+			if !(p.FreezeNoise >= .001 && p.FreezeNoise <= .05 && p.Freeze >= 1 && p.Freeze <= 120) {
+				return Parameters{}, ErrInput
+			}
+			return p, nil
 		}
 	}
 	return Parameters{}, ErrInput
@@ -148,14 +164,18 @@ func (j *Jobs) Start(req Request) (Job, error) {
 		}
 	}
 	ctx, cancel := context.WithCancel(j.ctx)
-	job := Job{ID: store.ID(), Ref: req.Ref, Phase: "queued"}
+	job := Job{ID: store.ID(), Ref: req.Ref, Phase: "queued", Generation: j.generation()}
 	j.entries[job.ID] = &jobEntry{job, cancel}
 	j.order = append(j.order, job.ID)
 	j.wait.Add(1)
 	go func() {
 		defer j.wait.Done()
 		defer cancel()
-		j.analyze(ctx, job.ID, path, req, params)
+		if req.Smart {
+			j.analyzeSmart(ctx, job.ID, path, req, params)
+		} else {
+			j.analyze(ctx, job.ID, path, req, params)
+		}
 	}()
 	return job, nil
 }

@@ -1,0 +1,17 @@
+import {test,expect} from './runtime'
+test('mobile portrait containment and touch targets',async({app,page})=>{
+ await app.add()
+ await page.setViewportSize({width:390,height:844})
+ await page.goto(app.origin+'/#radio')
+ await expect(page.locator('.radio-workbench')).toBeVisible()
+ await expect(page.locator('.stage-actions')).toBeVisible()
+ const overflow=()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)
+ expect(await overflow()).toBeLessThanOrEqual(0)
+ const touch=await page.locator('.topbar .brand').boundingBox()
+ expect(touch?.height).toBeGreaterThanOrEqual(40)
+ await page.locator('.tabs').getByRole('button',{name:'直播间'}).click()
+ const send=page.getByRole('button',{name:'发送',exact:true})
+ await expect(send).toBeVisible()
+ expect((await send.boundingBox())?.height).toBeGreaterThanOrEqual(40)
+ expect(await overflow()).toBeLessThanOrEqual(0)
+})

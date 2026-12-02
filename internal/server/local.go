@@ -367,9 +367,10 @@ func (s *Server) applyAnnotations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p struct {
-		Run       string              `json:"run_id"`
-		Base      *uint64             `json:"base_revision"`
-		Decisions []segments.Decision `json:"decisions"`
+		Run       string                `json:"run_id"`
+		Base      *uint64               `json:"base_revision"`
+		Decisions []segments.Decision   `json:"decisions"`
+		Edits     []segments.ReviewEdit `json:"edits,omitempty"`
 	}
 	if !input(w, r, &p) {
 		return
@@ -382,7 +383,7 @@ func (s *Server) applyAnnotations(w http.ResponseWriter, r *http.Request) {
 		problem(w, 403, "owner_required")
 		return
 	}
-	set, err := s.annotations.Apply(ref, p.Run, *p.Base, p.Decisions)
+	set, err := s.annotations.ApplyReviewed(ref, p.Run, *p.Base, p.Decisions, p.Edits, s.Bili.Generation())
 	if err != nil {
 		sendError(w, err)
 		return
@@ -416,7 +417,7 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 func (s *Server) job(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	job, ok := s.jobs.Get(id)
-	if !ok {
+	if !ok || job.Generation != s.Bili.Generation() {
 		problem(w, 404, "job_not_found")
 		return
 	}

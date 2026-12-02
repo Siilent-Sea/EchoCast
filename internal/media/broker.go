@@ -35,6 +35,7 @@ var ErrHandle = errors.New("media handle expired or unknown")
 
 type Resource struct {
 	URL            *url.URL
+	Mirrors        []*url.URL
 	Purpose        Purpose
 	Referer        string
 	Generation     uint64
@@ -67,6 +68,11 @@ func (b *Broker) Mint(r Resource) (string, error) {
 		if err := validatePurpose(r.URL, r.Purpose); err != nil {
 			return "", err
 		}
+		for _, alt := range r.Mirrors {
+			if err := validatePurpose(alt, r.Purpose); err != nil {
+				return "", err
+			}
+		}
 	}
 	now := time.Now()
 	if limit := now.Add(90 * time.Minute); r.Expires.IsZero() || r.Expires.After(limit) {
@@ -82,7 +88,12 @@ func (b *Broker) Mint(r Resource) (string, error) {
 	}
 	var signature [32]byte
 	if r.URL != nil {
-		signature = sha256.Sum256(fmt.Appendf(nil, "%d:%s:%s:%s:%s:%s", r.Generation, r.Purpose, r.Referer, r.Representation, r.MIME, r.URL.String()))
+		material := fmt.Appendf(nil, "%d:%s:%s:%s:%s:%s", r.Generation, r.Purpose, r.Referer, r.Representation, r.MIME, r.URL.String())
+		for _, mirror := range r.Mirrors {
+			material = append(material, 0)
+			material = append(material, mirror.String()...)
+		}
+		signature = sha256.Sum256(material)
 		if previous := b.keys[signature]; previous != "" && now.Before(b.items[previous].Expires) {
 			return "/api/v1/proxy/" + string(r.Purpose) + "/" + previous, nil
 		}
@@ -206,7 +217,23 @@ func (b *Broker) Fetch(ctx context.Context, r Resource, method, byteRange, ifRan
 		req.Header.Set("Referer", "https://weibo.com/")
 		return b.weibo.Do(req)
 	}
-	return b.client.Do(req)
+	response, err := b.client.Do(req)
+	// Retry other provider-declared edges only before sending any response
+	// bytes. Mid-stream retries still require the existing representation proof.
+	if r.Purpose == Media && ifRange == "" {
+		for _, alternate := range r.Mirrors {
+			if ctx.Err() != nil || err == nil && response.StatusCode != 401 && response.StatusCode != 403 && response.StatusCode != 404 && response.StatusCode != 410 {
+				break
+			}
+			if response != nil {
+				response.Body.Close()
+			}
+			next := r
+			next.URL, next.Mirrors = alternate, nil
+			response, err = b.Fetch(ctx, next, method, byteRange, ifRange)
+		}
+	}
+	return response, err
 }
 func (b *Broker) Warm(ctx context.Context, r Resource) {
 	select {
@@ -330,6 +357,7 @@ func (b *Broker) child(r Resource, href string, playlist bool) (string, error) {
 		return "", err
 	}
 	r.URL = u
+	r.Mirrors = nil
 	r.Representation = ""
 	r.MIME = mime.TypeByExtension(strings.ToLower(path.Ext(u.Path)))
 	r.Purpose = Media

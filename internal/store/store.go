@@ -235,3 +235,16 @@ func OpenCredentials(path string) (*Document[Credentials], error) {
 	}
 	return doc, nil
 }
+
+// Lock holds an OS advisory lock until the returned file is closed.
+func Lock(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}

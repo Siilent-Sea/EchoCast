@@ -1,0 +1,47 @@
+name: EchoCast CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          echo "ECHOCAST_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          mkdir -p .smoke-ci/tmp
+          echo "TMPDIR=$GITHUB_WORKSPACE/.smoke-ci/tmp" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$GITHUB_WORKSPACE/.smoke-ci/browsers" >> "$GITHUB_ENV"
+      - working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build && node --test tests/m2.test.mjs
+      - run: go vet ./... && go test -race -count=1 ./...
+      - run: |
+          for target in darwin/arm64 darwin/amd64 windows/amd64 linux/amd64; do
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build ./...
+          done
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags desktop ./...
+      - run: |
+          mkdir -p dist
+          flags="-X echocast/internal/buildinfo.Version=1.0.0 -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME"
+          CGO_ENABLED=0 go build -ldflags "$flags" -o dist/echocast ./cmd/echocast
+          python3 scripts/smoke_m1.py
+          CGO_ENABLED=0 go build -tags m2smoke -ldflags "$flags" -o dist/echocast ./cmd/echocast
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/smoke_m2.py
+      - working-directory: web
+        run: pnpm exec playwright install --with-deps chromium firefox webkit && pnpm exec playwright test
+      - run: docker compose config -q && docker build --build-arg BUILD_TIME="$ECHOCAST_BUILD_TIME" -t echocast-ci .

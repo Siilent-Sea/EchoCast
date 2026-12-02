@@ -21,6 +21,7 @@ import (
 	"echocast/internal/buildinfo"
 	"echocast/internal/danmaku"
 	"echocast/internal/dashboard"
+	"echocast/internal/desktop"
 	"echocast/internal/exporter"
 	"echocast/internal/ffmpeg"
 	"echocast/internal/media"
@@ -30,12 +31,16 @@ import (
 	"echocast/internal/recorder"
 	"echocast/internal/segments"
 	"echocast/internal/store"
+	"echocast/internal/updater"
 	"github.com/gorilla/websocket"
 )
 
 const api = "/api/v1"
 
 type Config struct {
+	PublicURL                                             string
+	OpenConsole                                           func()
+	ApplyUpdate                                           func(string) error
 	smokeAPI, smokeMedia, smokeArchive                    http.RoundTripper
 	chatDial                                              func(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)
 	DataDir, InstanceID, ControlToken, LANToken, LocalURL string
@@ -45,6 +50,7 @@ type Config struct {
 	Logger                                                *log.Logger
 }
 type Settings struct {
+	Tray           bool              `json:"tray_enabled"`
 	Recorder       recorder.Settings `json:"recorder"`
 	RecorderRooms  []recorder.Room   `json:"recorder_rooms"`
 	Schema         int               `json:"schema_version"`
@@ -62,6 +68,7 @@ type Settings struct {
 	Muted          bool              `json:"default_muted"`
 	Skip           bool              `json:"skip_silence"`
 	AutoUpdate     bool              `json:"auto_update"`
+	ShortcutSeed   int               `json:"shortcut_seed"`
 	Shortcuts      map[string]string `json:"shortcuts"`
 	Categories     map[string]string `json:"categories"`
 }
@@ -70,10 +77,13 @@ var actions = []string{"play", "mute", "volumeUp", "volumeDown", "seekBack", "se
 
 func defaults() Settings {
 	return Settings{Schema: 1, Recorder: recorder.Defaults(), RecorderRooms: []recorder.Room{}, Seed: store.ID(), Epoch: time.Now().Unix(), Channels: []bili.Channel{}, Roots: []store.RootGrant{}, Switcher: "dots", Startup: "radio", Order: "chronological",
-		Muted: true, Shortcuts: map[string]string{"volumeUp": "ArrowUp", "volumeDown": "ArrowDown", "seekBack": "ArrowLeft", "seekForward": "ArrowRight"}, Categories: map[string]string{}}
+		Muted: true, ShortcutSeed: 1, Shortcuts: defaultShortcuts(), Categories: map[string]string{}}
 }
 
 type Server struct {
+	remux                     remuxCache
+	tray                      *desktop.Tray
+	updater                   *updater.Service
 	archive                   *providers.Archive
 	agencies                  *providers.AgencyDirectory
 	weibo                     *providers.Weibo
@@ -111,6 +121,7 @@ type Server struct {
 	refreshMu                 sync.Mutex
 	refreshing                map[string]bool
 	lastRefresh               map[string]time.Time
+	refreshResult             map[string]string
 	revisions                 map[string]radio.ScheduleRevision
 	revisionOrder             []string
 	tasks                     sync.WaitGroup
@@ -130,6 +141,9 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	if err := seedShortcuts(settings); err != nil {
+		return nil, err
+	}
 	cred, err := store.OpenCredentials(filepath.Join(cfg.DataDir, "credentials.json"))
 	if err != nil {
 		return nil, err
@@ -140,7 +154,7 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, ctx: ctx, cancel: cancel, settings: settings, files: files, csrf: store.ID(), lanSession: store.ID(), lanCSRF: store.ID(),
-		qr: map[string]qrEntry{}, previews: map[string]diagnosticPreview{}, refreshing: map[string]bool{}, lastRefresh: map[string]time.Time{}, revisions: map[string]radio.ScheduleRevision{}, hosts: allowedHosts(cfg)}
+		qr: map[string]qrEntry{}, previews: map[string]diagnosticPreview{}, refreshing: map[string]bool{}, lastRefresh: map[string]time.Time{}, refreshResult: map[string]string{}, revisions: map[string]radio.ScheduleRevision{}, hosts: allowedHosts(cfg)}
 	if err := s.initPlaylists(); err != nil {
 		cancel()
 		return nil, err
@@ -149,6 +163,7 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 		cancel()
 		return nil, err
 	}
+	s.updater = updater.New(filepath.Join(cfg.DataDir, "cache", "updates"), updater.Key(), nil)
 	s.ff = ffmpeg.New(ctx)
 	s.exports = make(chan struct{}, 2)
 	s.exporter = &exporter.Engine{FF: s.ff, Tools: func() (string, string) { return s.ffPath(), s.ffProbePath() }}
@@ -163,8 +178,10 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	s.events = newEvents(s)
 	s.annotations = segments.NewRepository(cfg.DataDir)
 	s.jobs = segments.NewJobs(ctx, s.ff, s.annotations, s.analysisInput, s.ffPath, func(job segments.Job) { s.events.publish("jobs", job) })
+	s.jobs.Smart(segments.SmartSources{Generation: s.Bili.Generation, Resolve: s.smartTimeline})
 	s.probeTools(settings.Read())
 	s.initializeRecorder()
+	s.initDesktop()
 	s.tasks.Go(s.sampleDaily)
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -219,6 +236,7 @@ func (s *Server) Close() {
 	s.requestMu.Lock()
 	s.requestMu.Unlock()
 	s.events.close()
+	s.tray.Close()
 	s.recorder.Close()
 	s.cancel()
 	s.registry.Close()
@@ -230,6 +248,7 @@ func (s *Server) Close() {
 	s.refreshMu.Unlock()
 	s.tasks.Wait()
 	s.requests.Wait()
+	s.remux.close()
 }
 func (s *Server) ffPath() string { s.toolsMu.RLock(); defer s.toolsMu.RUnlock(); return s.ffmpegPath }
 func (s *Server) probeTools(settings Settings) {
@@ -367,6 +386,7 @@ func (s *Server) routes(m *http.ServeMux) {
 		go s.cfg.Shutdown()
 	})
 	m.HandleFunc("GET "+api+"/capabilities", s.capabilities)
+	m.HandleFunc("POST "+api+"/desktop/action", s.desktopAction)
 	m.HandleFunc("POST "+api+"/auth/lan-unlock", s.unlock)
 	m.HandleFunc("GET "+api+"/auth/status", s.status)
 	m.HandleFunc("POST "+api+"/auth/qr/generate", s.generateQR)
@@ -383,6 +403,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET "+api+"/channels/followings", s.followings)
 	m.HandleFunc("POST "+api+"/channels/batch-import", s.batchImport)
 	m.HandleFunc("POST "+api+"/channels/{uid}/refresh", s.refresh)
+	m.HandleFunc("GET "+api+"/channels/{uid}/refresh", s.refresh)
 	m.HandleFunc("GET "+api+"/radio/schedule", s.schedule)
 	m.HandleFunc("GET "+api+"/radio/epg", s.epg)
 	m.HandleFunc("GET "+api+"/radio/song-programs", s.songPrograms)
@@ -400,10 +421,13 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PUT "+api+"/annotations/{ref}", s.putAnnotations)
 	m.HandleFunc("POST "+api+"/annotations/{ref}/apply", s.applyAnnotations)
 	m.HandleFunc("POST "+api+"/segments/jobs", s.startJob)
+	m.HandleFunc("GET "+api+"/segments/latest", s.analysisLatest)
+	m.HandleFunc("POST "+api+"/segments/refusion", s.analysisRefusion)
 	m.HandleFunc("GET "+api+"/segments/jobs/{id}", s.job)
 	m.HandleFunc("DELETE "+api+"/segments/jobs/{id}", s.job)
 	m.HandleFunc("POST "+api+"/diagnostics/report", s.diagnostics)
 	m.HandleFunc("GET "+api+"/updates/check", s.updates)
+	m.HandleFunc("POST "+api+"/updates/install", s.installUpdate)
 	m.HandleFunc("GET "+api+"/ws/events", s.events.serve)
 	for _, name := range []media.Purpose{media.Media, media.Image, media.WeiboImage, media.HLS, media.MPD, media.FLV} {
 		m.HandleFunc("GET "+api+"/proxy/"+string(name)+"/{handle}", func(w http.ResponseWriter, r *http.Request) { s.proxy(w, r, name) })

@@ -277,6 +277,7 @@ type Archive struct {
 	Category  string `json:"tname"`
 }
 type Detail struct {
+	AID   json.Number `json:"aid"`
 	UID   json.Number
 	Pages []struct {
 		CID      json.Number `json:"cid"`

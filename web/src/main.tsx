@@ -23,7 +23,7 @@ import './style.css'
 
 declare const __ECHOCAST_BUILD_TIME__:string
 type Screen=View|'onboarding'
-type Overlay='add'|'qr'|'local'|'diagnostics'|'update'|null
+type Overlay='add'|'qr'|'local'|'diagnostics'|'update'|'shortcutHelp'|null
 const hashView=()=>views.find(v=>'#'+v===location.hash)
 const pairAtLoad=new URLSearchParams(location.hash.slice(1)).get('pair')||''
 if(pairAtLoad)history.replaceState(null,'',location.pathname+location.search)
@@ -99,6 +99,8 @@ function App(){
  const [cooldown,setCooldown]=useState(0)
  const [update,setUpdate]=useState<Update>()
  const [updateError,setUpdateError]=useState('')
+ const [installing,setInstalling]=useState(false)
+ const [restart,setRestart]=useState(false)
  const [liveRooms,setLiveRooms]=useState<Record<string,Room>>({})
  const [liveByUID,setLiveByUID]=useState<Record<string,boolean>>({})
  const [liveError,setLiveError]=useState(false)
@@ -108,10 +110,13 @@ function App(){
  const [roomFeed,setRoomFeed]=useState<Record<string,ChatEntry[]>>({})
  const [chosenRoom,setChosenRoom]=useState('')
  const [recorderChange,setRecorderChange]=useState(0)
+ const [catalogPending,setCatalogPending]=useState<string[]>([])
  const [drawer,setDrawer]=useState(false)
  const [stopPending,setStopPending]=useState(false)
  const seq=useRef(0)
  const statusSequence=useRef(0)
+ const capabilitiesRequest=useRef<Promise<Capabilities>|null>(null)
+ const shortcutTrigger=useRef<HTMLButtonElement>(null)
  const reloadSequence=useRef(0)
  const updateChecked=useRef(false)
  const header=useRef<HTMLElement>(null)
@@ -139,9 +144,12 @@ function App(){
    if(e instanceof APIError&&e.status===401){setPairRequired(true);setAuth(undefined)}else report(e)
   }finally{if(request===statusSequence.current)setChecking(false)}
  }
- const reload=async()=>{
+ const reload=async(refreshTools=false)=>{
+  if(!capabilitiesRequest.current||refreshTools){
+   capabilitiesRequest.current=api<Capabilities>('/capabilities').catch(error=>{capabilitiesRequest.current=null;throw error})
+  }
   const request=++reloadSequence.current
-  const [cfg,list,cap]=await Promise.all([api<Config>('/settings'),api<Channel[]>('/channels'),api<Capabilities>('/capabilities')])
+  const [cfg,list,cap]=await Promise.all([api<Config>('/settings'),api<Channel[]>('/channels'),capabilitiesRequest.current])
   if(request!==reloadSequence.current)return
   setSettings(cfg);setChannels(list);setCapability(cap)
   setUIDs(current=>{
@@ -264,9 +272,10 @@ function App(){
   if(event.topic==='catalog'){
    refreshRevision(n=>n+1)
    const data=event.data as {state:string}
-   if(data.state==='failed')setBanner(t('refreshFailed'))
+   const uid=(event.data as {uid:string}).uid
+   setCatalogPending(v=>v.filter(value=>value!==uid))
+   if(data.state==='failed'&&uids.includes(uid))setBanner(t('refreshFailed'))
   }else if(event.topic==='account'){setLatest(undefined);setPinned(undefined);void refreshStatus()}
-  else if(event.topic==='presence')void api<Capabilities>('/capabilities').then(setCapability).catch(()=>{})
   else if(roomId&&(event.topic==='danmaku:'+roomId||event.topic==='room_status:'+roomId)){
    const data=event.data as ChatEvent
    if(data.type==='LIVE'||data.type==='PREPARING'){
@@ -283,6 +292,30 @@ function App(){
    if(chatOpen)setChat(v=>[...v.slice(-249),{...data,seq:++seq.current}])
   }
  })
+ const refreshCatalog=()=>{
+  const targets=[...uids]
+  setCatalogPending(targets)
+  void Promise.all(targets.map(uid=>api('/channels/'+uid+'/refresh','POST',{}))).catch(e=>{
+   setCatalogPending(v=>v.filter(x=>!targets.includes(x)));report(e)
+  })
+ }
+ const pendingKey=catalogPending.join(',')
+ useEffect(()=>{
+  if(!pendingKey)return
+  const ctl=new AbortController()
+  const reconcile=()=>void Promise.all(pendingKey.split(',').map(async uid=>({uid,...await api<{state:string}>('/channels/'+uid+'/refresh','GET',undefined,ctl.signal)})))
+   .then(rows=>{
+    if(ctl.signal.aborted)return
+    const complete=rows.filter(v=>v.state==='ready'||v.state==='failed'||v.state==='superseded')
+    if(complete.length){
+     refreshRevision(n=>n+1)
+     setCatalogPending(v=>v.filter(id=>!complete.some(row=>row.uid===id)))
+     if(complete.some(x=>x.state==='failed'))setBanner(t('refreshFailed'))
+    }
+   }).catch(()=>{})
+  const timer=setInterval(reconcile,1800)
+  return()=>{clearInterval(timer);ctl.abort()}
+ },[pendingKey])
  const navigate=(view:View)=>{
   setScreen(view);setWelcome(false);setTheater(false);setAnnotation(false);setMore(false)
   history.replaceState(null,'','#'+view)
@@ -298,7 +331,7 @@ function App(){
  const edit=async(patch:Partial<Config>)=>{
   if(!settings)return
   await api('/settings','PATCH',{...patch,expected_revision:settings.revision})
-  await reload()
+  await reload(Boolean(patch.ffmpeg_path!==undefined||patch.ffprobe_path!==undefined||patch.tray_enabled!==undefined))
  }
  const checkUpdate=async(automatic=false)=>{
   setUpdate(undefined);setUpdateError('')
@@ -311,11 +344,36 @@ function App(){
   updateChecked.current=true
   void checkUpdate(true)
  },[settings?.auto_update])
+ const install=async()=>{
+  const version=update?.releases[0]?.version
+  if(!version||installing)return
+  setInstalling(true);setUpdateError('')
+  try{
+   await api('/updates/install','POST',{version})
+   setRestart(true)
+   const deadline=Date.now()+25_000
+   while(Date.now()<deadline){
+    await new Promise(resolve=>setTimeout(resolve,600))
+    try{
+     const health=await api<{version:string}>('/health')
+     if(health.version===version||health.version==='v'+version){location.reload();return}
+    }catch{}
+   }
+   setRestart(false);setUpdateError(t('error'))
+  }catch(e){setUpdateError(e instanceof APIError&&e.code==='update_recording_active'?t('updateRecording'):errorText(e,t))}
+  finally{setInstalling(false)}
+ }
  const toggleTheater=()=>setTheater(v=>!v)
  useEffect(()=>{
   const shortcuts=(e:KeyboardEvent)=>{
    if(e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||document.querySelector('dialog[open]'))return
    if(e.target instanceof HTMLElement&&e.target.closest('input,textarea,select,[role="slider"],[contenteditable]:not([contenteditable="false"])'))return
+   if(e.code==='Slash'&&e.shiftKey){
+    e.preventDefault()
+    shortcutTrigger.current?.focus()
+    setOverlay('shortcutHelp')
+    return
+   }
    if(e.code==='Escape'){
     if(switchOpen)setSwitchOpen(false)
     else if(more)setMore(false)
@@ -380,6 +438,7 @@ function App(){
    <div className="utilities">
     {auth&&<span className={'status-pill '+(cooldown?'warn':'')}><i/>{cooldown?t('cooldown')+' '+cooldown+'s':checking?t('check'):t('normal')}</span>}
     <div className="utility-wide">{appearance}</div>
+    {auth&&<button ref={shortcutTrigger} className="icon shortcut-trigger" title={t('shortcuts')} aria-label={t('shortcuts')} onClick={()=>setOverlay('shortcutHelp')}><CircleHelp size={18}/></button>}
     {auth?.owner&&<button className="icon" title={auth.name||t('qr')} aria-label={auth.name||t('qr')} onClick={()=>setOverlay('qr')}>{auth.logged_in?<Avatar name={auth.name||'B'} url={auth.face} size={25}/>:<ScanLine size={20}/>}</button>}
     <button className="icon mobile-more" aria-label={t('settings')} aria-expanded={more} onClick={()=>setMore(v=>!v)}><Ellipsis size={20}/></button>
     {more&&<div className="utility-menu">{appearance}</div>}
@@ -392,6 +451,7 @@ function App(){
   </main>:auth&&ready&&settings?<>
    {auth.insecure_lan&&<p className="global-note">{t('insecure')}</p>}
    {!auth.can_control&&<p className="global-note">{t('readOnly')}</p>}
+   {catalogPending.some(uid=>uids.includes(uid))&&<p role="status" className="global-note catalog-progress">{t('refreshStarted')}</p>}
    {banner&&<div className="global-note" role="status">{banner}<button className="quiet" onClick={()=>setBanner('')}>{t('close')}</button></div>}
    {screen==='onboarding'&&<Welcome channels={channels} last={stored('last-uid','')} t={t}
     onChoose={c=>{pick(c.uid,true);navigate(hashView()||settings.startup_view)}} onAdd={()=>setOverlay('add')} onQR={()=>setOverlay('qr')} canAdd={auth.can_control} owner={auth.owner}/>}
@@ -400,7 +460,7 @@ function App(){
     resume={radioResume} resync={resync} random={random} left={left} right={right} setLeft={setLeft} setRight={setRight}
     annotationOpen={annotationOpen} setAnnotation={setAnnotation} defaultMuted={settings.default_muted} canEdit={auth.can_control}
     ffmpeg={Boolean(capability?.ffmpeg)} skip={settings.skip_silence} onSkip={v=>{void edit({skip_silence:v}).catch(report)}}
-    onRefresh={()=>{void Promise.all(uids.map(uid=>api('/channels/'+uid+'/refresh','POST',{}))).then(()=>setBanner(t('refreshStarted'))).catch(report)}}
+    onRefresh={refreshCatalog}
     roots={auth.owner?(settings.roots||[]):[]} exportAvailable={auth.owner&&Boolean(capability?.ffmpeg)} configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
    {screen==='live'&&channel&&<Live key={channel.room_id+':'+auth.account_gen} channel={channel} room={liveRooms[channel.room_id]} chat={chat} auth={auth} t={t}
     right={chatOpen} setRight={v=>{setChatOpen(v);save('chat-open',v)}} theater={theater} onTheater={toggleTheater} controls={controls} muted={settings.default_muted} refreshStatus={()=>void refreshStatus()}/>}
@@ -409,7 +469,7 @@ function App(){
    {screen==='playlist'&&<Playlist key={auth.account_gen} t={t} auth={auth} muted={settings.default_muted} controls={controls}/>}
    {screen==='wall'&&<Wall cards={wall} setCards={setWall} chat={roomFeed} auth={auth} t={t} focus={wallFocus} setFocus={setWallFocus}/>}
    {screen==='dashboard'&&<Dashboard key={dashboardRoom+':'+auth.account_gen} room={dashboardRoom==='0'?'':dashboardRoom} setRoom={setChosenRoom} channels={channels} auth={auth} t={t} events={roomFeed[dashboardRoom]||[]}/>}
-   {screen==='recorder'&&<Recorder auth={auth} t={t} roots={settings.roots||[]} cap={capability} changes={recorderChange} muted={settings.default_muted} onSettings={()=>void reload().catch(report)}/>}
+   {screen==='recorder'&&<Recorder auth={auth} t={t} roots={settings.roots||[]} cap={capability} changes={recorderChange} muted={settings.default_muted} tray={settings.tray_enabled} setTray={v=>void edit({tray_enabled:v}).catch(report)} onSettings={()=>void reload().catch(report)}/>}
    {screen==='social'&&<Social channel={channel} auth={auth} t={t} configRevision={settings.revision} reload={()=>void reload().catch(report)}/>}
    {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t}/>}
    {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
@@ -421,10 +481,14 @@ function App(){
    {overlay==='qr'&&auth.owner&&<QR status={auth} t={t} onClose={()=>setOverlay(null)} onSigned={()=>void refreshStatus()}/>}
    {overlay==='local'&&auth.owner&&<LocalBrowser roots={settings.roots||[]} t={t} onClose={()=>setOverlay(null)} ffmpeg={Boolean(capability?.ffmpeg)} defaultMuted={settings.default_muted}/>}
    {overlay==='diagnostics'&&<Diagnostics t={t} onClose={()=>setOverlay(null)} owner={auth.owner} view={screen} theme={theme} locale={locale}/>}
+   {overlay==='shortcutHelp'&&<Modal title={t('shortcuts')} t={t} onClose={()=>setOverlay(null)}>
+    <dl className="shortcut-help">{shortcutActions.map(action=><div key={action}><dt>{t(action)}</dt><dd><kbd>{settings.shortcuts[action]||'—'}</kbd></dd></div>)}
+     <div><dt>{t('mark')}</dt><dd><kbd>M</kbd></dd></div><div><dt>{t('close')}</dt><dd><kbd>Esc</kbd></dd></div></dl>
+   </Modal>}
    {overlay==='update'&&<Modal title={t('updates')} onClose={()=>setOverlay(null)} t={t}>
-    {updateError?<p role="alert">{updateError}</p>:!update?<p>{t('check')}</p>:update.available?
+    {restart?<p role="status">{t('restartUpdate')}</p>:updateError?<div className="stack"><p role="alert">{updateError}</p><button onClick={()=>void checkUpdate()}>{t('retry')}</button></div>:!update?<p>{t('check')}</p>:update.available?
      <div className="release-list"><h3>{t('releases')}</h3>{update.releases.map(r=><article key={r.version}><strong>{r.version}</strong><p>{r.body}</p></article>)}</div>:<p>{t('noUpdate')}</p>}
-    <div className="button-row">{update?.available&&<a className="button primary" href={update.download_url} target="_blank" rel="noreferrer">{t('download')}</a>}
+    <div className="button-row">{update?.verified_install&&<button className="primary" disabled={installing||restart} onClick={()=>void install()}>{t('installUpdate')}</button>}{update?.available&&<a className="button primary" href={update.download_url} target="_blank" rel="noreferrer">{t('download')}</a>}
      <button onClick={()=>setOverlay(null)}>{t('later')}</button>
      <button onClick={()=>{save('update-snooze',Date.now()+86_400_000);setOverlay(null)}}>{t('snooze')}</button>
      <button onClick={()=>{save('update-muted',true);setOverlay(null);if(auth.can_control)void edit({auto_update:false}).catch(report)}}>{t('muteUpdates')}</button></div>

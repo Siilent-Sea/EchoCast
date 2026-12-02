@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,6 +89,7 @@ type Observations struct {
 	DanmakuBins []int      `json:"danmaku_bins_15s"`
 }
 type AnalysisRun struct {
+	AccountGen      uint64       `json:"account_gen,omitempty"`
 	ID              string       `json:"run_id"`
 	Ref             MediaRef     `json:"media_ref"`
 	Fingerprint     string       `json:"source_fingerprint"`
@@ -284,8 +286,17 @@ type Decision struct {
 	Action string `json:"action"`
 }
 
+type ReviewEdit struct {
+	ID   string `json:"candidate_id"`
+	With string `json:"with_candidate_id,omitempty"`
+	Cut  *int64 `json:"cut_ms,omitempty"`
+}
+
 func (r *Repository) Apply(ref MediaRef, id string, base uint64, decisions []Decision) (AnnotationSet, error) {
-	if !ref.Valid() || !safeID.MatchString(id) || len(decisions) == 0 {
+	return r.ApplyReviewed(ref, id, base, decisions, nil)
+}
+func (r *Repository) ApplyReviewed(ref MediaRef, id string, base uint64, decisions []Decision, edits []ReviewEdit, generation ...uint64) (AnnotationSet, error) {
+	if !ref.Valid() || !safeID.MatchString(id) || len(decisions)+len(edits) == 0 || len(decisions)+len(edits) > 10000 {
 		return AnnotationSet{}, ErrInput
 	}
 	data, err := os.ReadFile(r.runPath(ref, id))
@@ -296,37 +307,102 @@ func (r *Repository) Apply(ref MediaRef, id string, base uint64, decisions []Dec
 	if json.Unmarshal(data, &run) != nil || run.Ref != ref || run.ID != id || run.Phase != "completed" {
 		return AnnotationSet{}, ErrInput
 	}
+	if len(generation) > 0 && run.AnalyzerVersion == smartVersion && run.AccountGen != generation[0] {
+		return AnnotationSet{}, os.ErrNotExist
+	}
 	known := map[string]Candidate{}
 	for _, candidate := range run.Candidates {
 		known[candidate.ID] = candidate
 	}
 	return r.edit(ref, base, false, func(s *AnnotationSet) error {
-		applied := map[string]bool{}
-		for _, d := range decisions {
-			c, ok := known[d.ID]
-			if !ok || applied[d.ID] || !c.valid() {
-				return ErrInput
+		used := map[string]bool{}
+		reject := func(id string) {
+			if !slices.Contains(s.Rejected, id) {
+				s.Rejected = append(s.Rejected, id)
 			}
-			applied[d.ID] = true
+		}
+		blocked := func(c Candidate) bool {
+			return slices.Contains(s.Rejected, c.ID) || slices.ContainsFunc(s.Deleted, func(old Candidate) bool { return old.Track == c.Track && old.Interval.overlaps(c.Interval) })
+		}
+		get := func(id string) (Candidate, error) {
+			c, ok := known[id]
+			if !ok || used[id] || !c.valid() {
+				return Candidate{}, ErrInput
+			}
+			used[id] = true
+			return c, nil
+		}
+		add := func(c Candidate) error {
+			if blocked(c) {
+				return ErrOverlap
+			}
+			target := &s.Chapters
+			if c.Track == "overlay" {
+				target = &s.Overlays
+			}
+			if !slices.ContainsFunc(*target, func(old Candidate) bool { return old.ID == c.ID }) {
+				*target = append(*target, c)
+			}
+			return nil
+		}
+		for _, d := range decisions {
+			c, err := get(d.ID)
+			if err != nil {
+				return err
+			}
 			switch d.Action {
 			case "reject":
-				if !slices.Contains(s.Rejected, d.ID) {
-					s.Rejected = append(s.Rejected, d.ID)
-				}
+				reject(d.ID)
 			case "accept":
-				if slices.Contains(s.Rejected, d.ID) || slices.ContainsFunc(s.Deleted, func(old Candidate) bool { return old.Track == c.Track && old.Interval.overlaps(c.Interval) }) {
-					return ErrOverlap
+				if err := add(c); err != nil {
+					return err
 				}
-				target := &s.Chapters
-				if c.Track == "overlay" {
-					target = &s.Overlays
-				}
-				if slices.ContainsFunc(*target, func(old Candidate) bool { return old.ID == c.ID }) {
-					continue
-				}
-				*target = append(*target, c)
 			default:
 				return ErrInput
+			}
+		}
+		for _, edit := range edits {
+			first, err := get(edit.ID)
+			if err != nil || edit.Cut == nil && edit.With == "" || edit.Cut != nil && edit.With != "" {
+				return ErrInput
+			}
+			if blocked(first) {
+				return ErrOverlap
+			}
+			output := []Candidate{}
+			mark := []string{first.ID}
+			if edit.Cut != nil {
+				cut := *edit.Cut
+				if cut <= first.Start || cut >= first.End {
+					return ErrInput
+				}
+				left, right := first, first
+				left.End, right.Start = cut, cut
+				output = append(output, left, right)
+			} else {
+				sibling, err := get(edit.With)
+				if err != nil || sibling.Track != first.Track || sibling.Kind != first.Kind || max(first.Start, sibling.Start)-min(first.End, sibling.End) > 1000 {
+					return ErrInput
+				}
+				if blocked(sibling) {
+					return ErrOverlap
+				}
+				mark = append(mark, sibling.ID)
+				first.Start, first.End = min(first.Start, sibling.Start), max(first.End, sibling.End)
+				first.Evidence = slices.Compact(append(slices.Clone(first.Evidence), sibling.Evidence...))
+				first.Confidence = min(first.Confidence, sibling.Confidence)
+				output = append(output, first)
+			}
+			for _, id := range mark {
+				reject(id)
+			}
+			for _, c := range output {
+				hash := sha256.Sum256(fmt.Appendf(nil, "%v:%d:%d", mark, c.Start, c.End))
+				c.ID = hex.EncodeToString(hash[:16])
+				c.Source = "manual"
+				if err := add(c); err != nil {
+					return err
+				}
 			}
 		}
 		if err := validateTrack(s.Chapters, "chapter"); err != nil {
@@ -335,6 +411,7 @@ func (r *Repository) Apply(ref MediaRef, id string, base uint64, decisions []Dec
 		return validateTrack(s.Overlays, "overlay")
 	})
 }
+
 func (r *Repository) runPath(ref MediaRef, id string) string {
 	return filepath.Join(r.dir, "cache", "signals", ref.Partition(), ref.Key(), id+".json")
 }

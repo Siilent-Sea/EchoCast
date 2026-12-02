@@ -35,14 +35,16 @@ type Plan struct {
 	Quality    int    `json:"quality"`
 }
 type track struct {
-	ID        int    `json:"id"`
-	URL       string `json:"baseUrl"`
-	Alt       string `json:"base_url"`
-	Codec     string `json:"codecs"`
-	CodecID   int    `json:"codecid"`
-	Bandwidth int    `json:"bandwidth"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
+	Backup    []string `json:"backupUrl"`
+	BackupAlt []string `json:"backup_url"`
+	ID        int      `json:"id"`
+	URL       string   `json:"baseUrl"`
+	Alt       string   `json:"base_url"`
+	Codec     string   `json:"codecs"`
+	CodecID   int      `json:"codecid"`
+	Bandwidth int      `json:"bandwidth"`
+	Width     int      `json:"width"`
+	Height    int      `json:"height"`
 	Segment   struct {
 		Init  string `json:"Initialization"`
 		Index string `json:"indexRange"`
@@ -64,7 +66,8 @@ type playData struct {
 		Audio    []track `json:"audio"`
 	} `json:"dash"`
 	DURL []struct {
-		URL string `json:"url"`
+		URL    string   `json:"url"`
+		Backup []string `json:"backup_url"`
 	} `json:"durl"`
 }
 
@@ -87,6 +90,12 @@ func expiry(raw string) time.Time {
 func degradedTTL(until, now time.Time, left time.Duration) time.Duration {
 	return max(0, min(until.Sub(now), max(15*time.Second, left)))
 }
+
+type refreshRequestKey struct{}
+
+func FreshPlayback(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshRequestKey{}, true)
+}
 func (c *Client) rawPlay(ctx context.Context, base, endpoint string, query url.Values, a store.Credentials) (json.RawMessage, bool, error) {
 	breaker := &c.MainBreaker
 	if base == Live {
@@ -96,6 +105,11 @@ func (c *Client) rawPlay(ctx context.Context, base, endpoint string, query url.V
 	prefix := fmt.Sprintf("play:%d:%s:%s:%s:", a.AccountGen, base, endpoint, query.Encode())
 	load := func(anon bool) (json.RawMessage, error) {
 		key := prefix + strconv.FormatBool(anon)
+		if fresh, _ := ctx.Value(refreshRequestKey{}).(bool); fresh {
+			c.mu.Lock()
+			delete(c.cache, key)
+			c.mu.Unlock()
+		}
 		return c.cached(ctx, key, func() (json.RawMessage, time.Duration, error) {
 			data, err := c.request(ctx, base, endpoint, query, nil, false, anon, true, a)
 			ttl := 10 * time.Second
@@ -164,6 +178,30 @@ func resource(raw string, p media.Purpose, referer, mime string, gen uint64) (me
 	}
 	return media.Resource{URL: u, Purpose: p, Referer: referer, MIME: mime, Generation: gen, Expires: expiry(raw)}, nil
 }
+func mirrorResource(primary string, alternates []string, p media.Purpose, referer, mime string, gen uint64) (media.Resource, error) {
+	var output media.Resource
+	for _, address := range append([]string{primary}, alternates...) {
+		r, err := resource(address, p, referer, mime, gen)
+		if err != nil || !r.Expires.After(time.Now()) {
+			continue
+		}
+		if output.URL == nil {
+			output = r
+			continue
+		}
+		if len(output.Mirrors) >= 4 {
+			break
+		}
+		if r.URL.String() != output.URL.String() {
+			output.Mirrors = append(output.Mirrors, r.URL)
+		}
+	}
+	if output.URL == nil {
+		return media.Resource{}, media.ErrPolicy
+	}
+	return output, nil
+}
+
 func NewPlan(g uint64, container, transport, video, audio, seek, handle string, qn int, degraded bool) Plan {
 	return Plan{ID: store.ID(), Generation: g, Container: container, Transport: transport, Video: video, Audio: audio, Seek: seek, Handle: handle, Quality: qn, Degraded: degraded, Fallbacks: []Plan{}}
 }
@@ -186,7 +224,7 @@ func (c *Client) Audio(ctx context.Context, b *media.Broker, part radio.Part) (s
 	if len(audio) == 0 {
 		return "", errors.New("compatible DASH audio unavailable")
 	}
-	r, err := resource(audio[0].address(), media.Media, "https://www.bilibili.com/", "audio/mp4", a.AccountGen)
+	r, err := mirrorResource(audio[0].address(), append(slices.Clone(audio[0].Backup), audio[0].BackupAlt...), media.Media, "https://www.bilibili.com/", "audio/mp4", a.AccountGen)
 	if err != nil {
 		return "", err
 	}
@@ -209,7 +247,7 @@ func (c *Client) VOD(ctx, app context.Context, b *media.Broker, part radio.Part,
 		if len(data.DURL) != 1 {
 			return Plan{}, errors.New("single-file progressive playback unavailable")
 		}
-		r, err := resource(data.DURL[0].URL, media.Media, "https://www.bilibili.com/", "video/mp4", a.AccountGen)
+		r, err := mirrorResource(data.DURL[0].URL, data.DURL[0].Backup, media.Media, "https://www.bilibili.com/", "video/mp4", a.AccountGen)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -234,7 +272,7 @@ func (c *Client) VOD(ctx, app context.Context, b *media.Broker, part radio.Part,
 		if !dashRange.MatchString(t.Segment.Init) || !dashRange.MatchString(t.Segment.Index) {
 			return errors.New("invalid DASH index")
 		}
-		r, err := resource(t.address(), media.Media, "https://www.bilibili.com/", mime, a.AccountGen)
+		r, err := mirrorResource(t.address(), append(slices.Clone(t.Backup), t.BackupAlt...), media.Media, "https://www.bilibili.com/", mime, a.AccountGen)
 		if err != nil {
 			return err
 		}
@@ -433,7 +471,7 @@ func (c *Client) ExportTracks(ctx context.Context, b *media.Broker, part radio.P
 		return "", "", errors.New("export requires compatible video and audio")
 	}
 	mint := func(t track, mime string) (string, error) {
-		r, err := resource(t.address(), media.Media, "https://www.bilibili.com/", mime, a.AccountGen)
+		r, err := mirrorResource(t.address(), append(slices.Clone(t.Backup), t.BackupAlt...), media.Media, "https://www.bilibili.com/", mime, a.AccountGen)
 		if err != nil {
 			return "", err
 		}

@@ -517,14 +517,18 @@ func (s *Server) startRefresh(ch bili.Channel) bool {
 		return false
 	}
 	s.refreshing[ch.UID] = true
+	s.refreshResult[ch.UID] = "running"
 	s.lastRefresh[ch.UID] = time.Now()
 	goGeneration := s.Bili.Generation()
 	s.tasks.Go(func() {
+		status := "superseded"
 		defer func() {
-			current, ok := s.channel(ch.UID)
 			s.refreshMu.Lock()
 			delete(s.refreshing, ch.UID)
+			s.refreshResult[ch.UID] = status
 			s.refreshMu.Unlock()
+			s.events.publish("catalog", map[string]string{"uid": ch.UID, "state": status})
+			current, ok := s.channel(ch.UID)
 			if ok && (current.Source != ch.Source || goGeneration != s.Bili.Generation()) {
 				s.startRefresh(current)
 			}
@@ -536,20 +540,22 @@ func (s *Server) startRefresh(ch bili.Channel) bool {
 		defer cancel()
 		parts, err := s.Bili.Catalog(ctx, ch, s.cfg.DataDir)
 		current, ok := s.channel(ch.UID)
-		if err == nil && ok && current.Source == ch.Source && goGeneration == s.Bili.Generation() {
+		if !ok || current.Source != ch.Source || goGeneration != s.Bili.Generation() {
+			return
+		}
+		if err == nil {
 			err = store.Atomic(s.catalogPath(ch.UID), catalog{Generation: goGeneration, Source: ch.Source, Parts: parts, Updated: time.Now().Unix()})
 			if err == nil {
 				os.Remove(filepath.Join(s.cfg.DataDir, "cache", "crawl_checkpoints", ch.UID+".json"))
 			}
 		}
-		status := "ready"
+		status = "ready"
 		if err != nil {
 			status = "failed"
 			if s.cfg.Logger != nil {
 				s.cfg.Logger.Print("catalog_refresh_failed")
 			}
 		}
-		s.events.publish("catalog", map[string]string{"uid": ch.UID, "state": status})
 	})
 	return true
 }
@@ -576,6 +582,16 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.channel(r.PathValue("uid"))
 	if !ok {
 		problem(w, 404, "channel_not_found")
+		return
+	}
+	if r.Method == http.MethodGet {
+		s.refreshMu.Lock()
+		state := s.refreshResult[c.UID]
+		s.refreshMu.Unlock()
+		if state == "" {
+			state = "idle"
+		}
+		write(w, 200, map[string]string{"state": state})
 		return
 	}
 	write(w, 202, map[string]bool{"started": s.startRefresh(c)})
@@ -779,7 +795,11 @@ func (s *Server) radioPlan(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_media_ref")
 		return
 	}
-	plan, err := s.Bili.VOD(r.Context(), s.ctx, s.Broker, part, quality(r, 80), q.Get("mse") != "0")
+	ctx := r.Context()
+	if r.URL.Query().Get("fresh") == "1" {
+		ctx = bili.FreshPlayback(ctx)
+	}
+	plan, err := s.Bili.VOD(ctx, s.ctx, s.Broker, part, quality(r, 80), q.Get("mse") != "0")
 	if err != nil {
 		sendError(w, err)
 		return

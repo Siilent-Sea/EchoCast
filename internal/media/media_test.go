@@ -261,3 +261,29 @@ func TestWeiboImageRefererAndCookieIsolation(t *testing.T) {
 		t.Fatalf("image boundary %v", err)
 	}
 }
+
+func TestVODEdgeMirrorRecoveryBeforeBody(t *testing.T) {
+	var calls []string
+	broker := New(Client(transport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Path)
+		if r.URL.Path == "/expired" {
+			return response(r, 403, http.Header{}, "forbidden", 9), nil
+		}
+		return response(r, 206, http.Header{"Content-Range": {"bytes 0-1/4"}, "Content-Type": {"video/mp4"}}, "OK", 2), nil
+	})), func() uint64 { return 0 })
+	r := Resource{Purpose: Media, URL: parsed("https://video.bilivideo.com/expired"), Mirrors: []*url.URL{parsed("https://video.bilivideo.com/healthy")}}
+	req := httptest.NewRequest("GET", "/api/v1/proxy/media/fixture", nil)
+	req.Header.Set("Range", "bytes=0-1")
+	w := httptest.NewRecorder()
+	if err := broker.Serve(w, req, r); err != nil || w.Code != 206 || w.Body.String() != "OK" || len(calls) != 2 {
+		t.Fatalf("mirror response status=%d requests=%v error=%v", w.Code, calls, err)
+	}
+	req.Header.Set("If-Range", "Wed, 21 Oct 2015 07:28:00 GMT")
+	if err := broker.Serve(httptest.NewRecorder(), req, r); err == nil || len(calls) != 3 {
+		t.Fatal("representation validator allowed switching to a different edge")
+	}
+	r.Mirrors = []*url.URL{parsed("https://127.0.0.1/")}
+	if _, err := broker.Mint(r); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("untrusted fallback: %v", err)
+	}
+}

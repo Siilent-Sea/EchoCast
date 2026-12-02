@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"echocast/internal/buildinfo"
+	"echocast/internal/desktop"
 	"echocast/internal/server"
 	"echocast/internal/store"
 	"echocast/web"
@@ -179,6 +180,7 @@ func run() error {
 	dir := flag.String("data-dir", profileDir(), "profile directory")
 	host := flag.String("host", "127.0.0.1", "listen IP (127.0.0.1, ::1, 0.0.0.0 or ::)")
 	port := flag.Int("port", 17321, "listen port; 0 chooses an ephemeral port")
+	bookmark := flag.String("bookmark", "", "open an echocast://open bookmark")
 	noBrowser := flag.Bool("no-browser", false, "do not open the system browser")
 	noExit := flag.Bool("no-auto-exit", false, "keep running without browser tabs")
 	stop := flag.Bool("stop", false, "stop the instance using this profile")
@@ -188,10 +190,19 @@ func run() error {
 	allowed := flag.String("allowed-hosts", "", "comma-separated LAN host names")
 	cert := flag.String("tls-cert", "", "TLS certificate PEM")
 	key := flag.String("tls-key", "", "TLS private key PEM")
+	apply := flag.String("apply-verified-update", "", "internal verified update ticket")
+	updateParent := flag.Int("update-parent", 0, "internal update owner process")
 	proxy := flag.Bool("trusted-proxy", false, "externally terminated TLS for non-owner LAN hosts")
 	flag.Parse()
+	if *apply != "" {
+		return applyUpdate(*dir, *apply, *updateParent, flag.Args())
+	}
 	if *stop {
 		return stopProfile(*dir)
+	}
+	fragment, err := desktop.Bookmark(*bookmark)
+	if err != nil {
+		return err
 	}
 	ip := net.ParseIP(*host)
 	if ip == nil || (*host != "127.0.0.1" && *host != "::1" && *host != "0.0.0.0" && *host != "::") || *port < 0 || *port > 65535 {
@@ -216,7 +227,7 @@ func run() error {
 		i, readErr := readInstance(*dir)
 		if readErr == nil && verifyInstance(controlClient(i), i) {
 			if !*noBrowser {
-				openBrowser(i.address())
+				openBrowser(i.address() + fragment)
 				return nil
 			}
 		}
@@ -270,7 +281,7 @@ func run() error {
 	}
 	serverConfig, err := configureSmoke(server.Config{DataDir: profile.Dir, InstanceID: i.ID, ControlToken: i.Token, LANToken: token, LocalURL: jobURL,
 		LAN: ip.IsUnspecified(), LanNoAuth: *noAuth, LanControl: *lanControl, Secure: *proxy || i.TLS, AutoExit: !*noExit,
-		AllowedHosts: strings.Split(*allowed, ","), Shutdown: shutdown, Logger: logger}, *port, *noBrowser, *noExit)
+		PublicURL: localURL, OpenConsole: func() { openBrowser(localURL) }, AllowedHosts: strings.Split(*allowed, ","), Shutdown: shutdown, Logger: logger, ApplyUpdate: func(id string) error { return launchUpdater(profile.Dir, id) }}, *port, *noBrowser, *noExit)
 	if err != nil {
 		return err
 	}
@@ -312,7 +323,7 @@ func run() error {
 		printPairing(i, token, *proxy)
 	}
 	if !*noBrowser {
-		openBrowser(localURL)
+		openBrowser(localURL + fragment)
 	}
 	var serveErr error
 	select {

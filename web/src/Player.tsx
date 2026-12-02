@@ -10,12 +10,12 @@ export type {Loop} from './playbackOrder'
 
 export interface Controls {play:()=>void; mute:()=>void; volume:(n:number)=>void; seek:(n:number)=>void; fullscreen:()=>void}
 interface Props {
-  source?:{key:string;offset:number;load:(signal:AbortSignal,quality:number)=>Promise<Plan>}
+  source?:{key:string;offset:number;load:(signal:AbortSignal,quality:number,fresh?:boolean)=>Promise<Plan>}
   live?:boolean; defaultMuted:boolean; theater:boolean; onTheater?:()=>void; t:T
   heading:string; subtitle?:string; children?:ReactNode; offline?:string
   controls:RefObject<Controls|null>; video:RefObject<HTMLVideoElement|null>
   onTime?:(sec:number)=>void; onEnded?:()=>void; onScrub?:()=>void; onPause?:(pause:boolean)=>void; progressive?:(signal:AbortSignal,quality:number)=>Promise<Plan>
-  startPaused?:boolean; auto?:boolean; setAuto?:(value:boolean)=>void; loop?:Loop; setLoop?:(value:Loop)=>void
+  energy?:number[]; startPaused?:boolean; auto?:boolean; setAuto?:(value:boolean)=>void; loop?:Loop; setLoop?:(value:Loop)=>void
 }
 function ControlsPopover({anchor,variant,children,keepOpen,closeLater}:{anchor:HTMLButtonElement;variant:'player-pop'|'volume-pop';children:ReactNode;keepOpen?:()=>void;closeLater?:()=>void}){
   const [bounds,setBounds]=useState(()=>anchor.getBoundingClientRect())
@@ -89,7 +89,7 @@ export function Player(p:Props){
     setTime(offset.current);setBuffer(0)
     const v=video.current
     return player.attach(v,{
-      load:signal=>source.load(signal,quality), startPaused:p.startPaused,progressive:p.progressive?signal=>p.progressive!(signal,quality):undefined,offset:offset.current,muted,volume,rate,
+      load:signal=>source.load(signal,quality,serial>0), startPaused:p.startPaused,progressive:p.progressive?signal=>p.progressive!(signal,quality):undefined,offset:offset.current,muted,volume,rate,
       onSuppressed:setSuppressed,onFailure:()=>{setFailure(true);setBuffering(false)},onPlan:setLoaded,
     })
   },[source?.key,quality,serial])
@@ -204,6 +204,12 @@ export function Player(p:Props){
     el.setPointerCapture(id)
     window.addEventListener('pointermove',move);window.addEventListener('pointerup',commit);window.addEventListener('pointercancel',cancel)
   }
+  const energy=p.energy||[]
+  const peak=Math.max(1,...energy)
+  const spark=energy.reduce((path,level,i)=>{
+    if(level<0)return path
+    return path+(i===0||energy[i-1]<0?'M':'L')+ (1000*i/Math.max(1,energy.length-1)).toFixed(1)+','+(30-28*level/peak).toFixed(1)+' '
+  },'')
   return <div className="player" ref={stage}>
     <video ref={video} playsInline preload="auto" controls={false} style={{objectFit:fit,transform:mirror?'scaleX(-1)':undefined}} onClick={playAction}/>
     {(p.offline||failure||buffering||veil)&&<div className="video-overlay">{p.offline|| (failure?t('streamError'):t('buffering'))}</div>}
@@ -216,6 +222,7 @@ export function Player(p:Props){
     <div className="control-panel">
       {!p.live&&<div className="scrub" ref={rail} tabIndex={0} role="slider" aria-label={t('seekForward')} aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.floor(time)}
         onPointerDown={drag} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();seek(time+(e.key==='ArrowLeft'?-5:5))}}}>
+        {spark&&<svg className="energy-spark" viewBox="0 0 1000 32" preserveAspectRatio="none" role="img" aria-label={t('energy')}><path d={spark} vectorEffect="non-scaling-stroke"/></svg>}
         <i style={{width:percent(buffer)+'%'}}/><b style={{width:percent(time)+'%'}}/><span style={{left:percent(time)+'%'}}/>
       </div>}
       <div className="player-controls">

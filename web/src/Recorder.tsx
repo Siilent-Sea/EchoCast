@@ -67,7 +67,7 @@ function Replay({file,t,onClose,muted}:{file:File;t:T;onClose:()=>void;muted:boo
   </div>}
  </Modal>
 }
-export function Recorder({t,auth,roots,cap,changes,muted,onSettings}:{t:T;auth:Status;roots:Root[];cap?:Capabilities;changes:number;muted:boolean;onSettings:()=>void}){
+export function Recorder({t,auth,roots,cap,changes,muted,onSettings,tray,setTray}:{t:T;auth:Status;roots:Root[];cap?:Capabilities;changes:number;muted:boolean;onSettings:()=>void;tray:boolean;setTray:(v:boolean)=>void}){
  const [tab,setTab]=useState<typeof tabs[number]>('rooms')
  const [rooms,setRooms]=useState<Room[]>([])
  const [revision,setRevision]=useState(0)
@@ -184,6 +184,7 @@ export function Recorder({t,auth,roots,cap,changes,muted,onSettings}:{t:T;auth:S
     {tab==='settings'&&(!auth.owner?<p>{t('denied')}</p>:!draft?<p>{t('check')}</p>:<form className="fields" onSubmit={e=>{
      e.preventDefault();run(async()=>{const v=await api<SettingsResult>('/recorder/settings','PATCH',{expected_revision:revision,settings:draft});setDraft(v.settings);setSettings(v);onSettings()})
     }}>
+     <label>{t('tray')} {cap?.tray_available?'':t('unavailable')}<input type="checkbox" checked={tray} disabled={!cap?.tray_available} onChange={e=>setTray(e.target.checked)}/></label>
      <label>{t('chooseRoot')} <select value={draft.root_id} onChange={e=>updateDraft('root_id',e.target.value)}><option value="">—</option>
       {roots.filter(r=>r.permissions.includes('read-media')&&r.permissions.includes('create-output')).map(root=><option key={root.id} value={root.id}>{root.path}</option>)}</select></label>
      {([['keep_alive_for_auto_record','keepAlive'],['split_title','splitTitle'],['cover','cover'],['custom_template','recorderTemplate'],['allow_private_webhooks','privateWebhook']] as const).map(([key,label])=><label key={key}>{t(label)}<input type="checkbox" checked={draft[key]} onChange={e=>updateDraft(key,e.target.checked)}/></label>)}

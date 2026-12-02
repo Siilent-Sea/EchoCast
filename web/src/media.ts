@@ -120,6 +120,7 @@ class MediaController {
             if(!valid())return
             const adapter=dash.MediaPlayer().create()
             dispose=()=>adapter.reset()
+            adapter.updateSettings({streaming:{retryAttempts:{MPD:0,MediaSegment:1,InitializationSegment:1,IndexSegment:1}}})
             adapter.on(dash.MediaPlayer.events.ERROR,fallback)
             adapter.initialize(video,plan.media_handle,false)
           }else if(plan.transport==='ws-flv'||plan.transport==='http-flv'){
@@ -133,11 +134,11 @@ class MediaController {
             adapter.on(lib.Events.ERROR,fallback)
             adapter.attachMediaElement(video)
             adapter.load()
-          }else if(plan.transport==='hls'&&!nativeHLS()){
-            const Hls=(await import('hls.js')).default
+          }else if(plan.transport==='hls'&&!preferNativeHLS()){
+            const {default:Hls,FetchLoader}=await import('hls.js')
             if(!valid())return
             if(!Hls.isSupported()){fallback();return}
-            const adapter=new Hls({backBufferLength:15,maxBufferLength:tile?9:30,maxMaxBufferLength:tile?15:60})
+            const adapter=new Hls({loader:FetchLoader,backBufferLength:15,maxBufferLength:tile?9:30,maxMaxBufferLength:tile?15:60})
             dispose=()=>adapter.destroy()
             adapter.on(Hls.Events.ERROR,(_,info)=>{if(info.fatal)fallback()})
             adapter.attachMedia(video)

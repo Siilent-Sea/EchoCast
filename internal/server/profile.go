@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -16,9 +17,28 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
+func defaultShortcuts() map[string]string {
+	return map[string]string{"play": "Space", "mute": "KeyK", "volumeUp": "ArrowUp", "volumeDown": "ArrowDown", "seekBack": "ArrowLeft",
+		"seekForward": "ArrowRight", "theater": "KeyT", "fullscreen": "KeyF", "random": "KeyR", "radio": "Digit1", "live": "Digit2"}
+}
+func seedShortcuts(doc *store.Document[Settings]) error {
+	if doc.Read().ShortcutSeed > 0 {
+		return nil
+	}
+	previous := map[string]string{"volumeUp": "ArrowUp", "volumeDown": "ArrowDown", "seekBack": "ArrowLeft", "seekForward": "ArrowRight"}
+	_, err := doc.Edit(func(cfg *Settings) error {
+		if cfg.Shortcuts == nil || maps.Equal(cfg.Shortcuts, previous) {
+			cfg.Shortcuts = defaultShortcuts()
+		}
+		cfg.ShortcutSeed = 1
+		return nil
+	})
+	return err
+}
+
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	s.toolsMu.RLock()
-	cap := map[string]any{"active_children": s.ff.Active(), "ffmpeg": s.ffmpegPath != "", "ffprobe": s.ffprobePath != "", "os": runtime.GOOS, "version": buildinfo.Version, "build_time": buildinfo.BuildTime}
+	cap := map[string]any{"active_children": s.ff.Active(), "ffmpeg": s.ffmpegPath != "", "ffprobe": s.ffprobePath != "", "os": runtime.GOOS, "version": buildinfo.Version, "build_time": buildinfo.BuildTime, "tray_available": s.tray.Available(), "tray_active": s.tray.Active()}
 	s.toolsMu.RUnlock()
 	write(w, 200, cap)
 }
@@ -177,6 +197,7 @@ func (s *Server) readSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
+	Tray           *bool              `json:"tray_enabled"`
 	Expected       *uint64            `json:"expected_revision"`
 	FFmpeg         *string            `json:"ffmpeg_path"`
 	FFprobe        *string            `json:"ffprobe_path"`
@@ -198,7 +219,7 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	if !input(w, r, &p) {
 		return
 	}
-	hostChange := p.FFmpeg != nil || p.FFprobe != nil || p.Roots != nil
+	hostChange := p.Tray != nil || p.FFmpeg != nil || p.FFprobe != nil || p.Roots != nil
 	if hostChange && !owner(r) {
 		problem(w, 403, "owner_required")
 		return
@@ -213,7 +234,7 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	if p.Shortcuts != nil {
 		used := map[string]bool{}
 		for action, key := range *p.Shortcuts {
-			if !slices.Contains(actions, action) || (key != "" && (!physical.MatchString(key) || key == "Escape" || key == "KeyM" || used[key])) {
+			if !slices.Contains(actions, action) || (key != "" && (!physical.MatchString(key) || key == "Escape" || key == "KeyM" || key == "Slash" || used[key])) {
 				problem(w, 400, "shortcut_conflict")
 				return
 			}
@@ -252,6 +273,9 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.settings.Edit(func(c *Settings) error {
 		if c.Revision != *p.Expected {
 			return store.ErrConflict
+		}
+		if p.Tray != nil {
+			c.Tray = *p.Tray
 		}
 		if p.FFmpeg != nil {
 			c.FFmpeg = *p.FFmpeg
@@ -298,6 +322,9 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.FFmpeg != nil || p.FFprobe != nil {
 		s.probeTools(updated)
+	}
+	if p.Tray != nil {
+		s.tray.Enable(updated.Tray)
 	}
 	s.readSettings(w, r)
 }

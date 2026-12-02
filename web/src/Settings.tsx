@@ -32,7 +32,7 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
    if(e.isComposing)return
    e.preventDefault();e.stopImmediatePropagation()
    if(e.code==='Escape'){setListen(undefined);return}
-   if(e.code==='KeyM'||Object.entries(draft).some(([key,code])=>key!==listen&&code===e.code)){setMessage(t('conflict'));return}
+   if(e.code==='Slash'||e.code==='KeyM'||Object.entries(draft).some(([key,code])=>key!==listen&&code===e.code)){setMessage(t('conflict'));return}
    setDraft({...draft,[listen]:e.code});setListen(undefined)
   }
   window.addEventListener('keydown',capture,true)
@@ -53,6 +53,7 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
   {stale&&<p className="notice" role="alert">{t('mismatch')}</p>}
   {message&&<p className="notice" role="alert">{message}<button onClick={()=>void reload().then(()=>setMessage('')).catch(report)}>{t('retry')}</button></p>}
   <div className="settings-grid">
+   <div className="settings-column">
    <section className="surface"><h2>{t('general')}</h2><div className="fields">
     {select('startup','startup_view',views)}
     {select('switcher','switcher',['dots','list','grid'])}
@@ -60,18 +61,23 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
     <label>{t('defaultChannel')}<select value={value.default_channel} disabled={!auth.can_control||busy||!channels.length} onChange={e=>update({default_channel:e.target.value})}>
      {!channels.length&&<option value="">—</option>}{channels.map(c=><option key={c.uid} value={c.uid}>{c.alias}</option>)}</select></label>
     {([['defaultMuted','default_muted'],['silence','skip_silence'],['autoUpdate','auto_update']] as const).map(([label,key])=><label key={key}>{t(label)}<input type="checkbox" checked={value[key]} disabled={!auth.can_control||busy} onChange={e=>update({[key]:e.target.checked})}/></label>)}
+    {auth.owner&&<label>{t('tray')} {capability?.tray_available?'':t('unavailable')}
+     <input type="checkbox" disabled={busy||!capability?.tray_available} checked={value.tray_enabled} onChange={e=>update({tray_enabled:e.target.checked})}/>
+    </label>}
     <label>{t('appearance')}<span className="button-row">{appearance}</span></label>
    </div></section>
-   <section className="surface"><div className="section-title"><h2>{t('channels')}</h2><button disabled={!auth.can_control} onClick={onAdd}>{t('add')}</button></div>
-    {channels.map(c=><button className="channel-card" key={c.uid} onClick={()=>setChannel(c)}><Avatar name={c.alias} url={c.face}/><span><strong>{c.alias}</strong><small>UID {c.uid}</small></span><i className="channel-dot" style={{backgroundColor:c.accent}}/></button>)}
-    {!channels.length&&<p className="subtle">{t('onboarding')}</p>}
-   </section>
    <section className="surface"><h2><Keyboard size={19}/>{t('shortcuts')}</h2><div className="shortcut-grid">
     {shortcutActions.map(action=><label key={action}>{t(action)}<button className={listen===action?'selected':''} disabled={!auth.can_control} onClick={()=>{setMessage('');setListen(action)}}>{listen===action?t('pressKey'):draft[action]||'—'}</button></label>)}
    </div><div className="button-row">
     <button disabled={!auth.can_control||busy} onClick={()=>setDraft({})}>{t('clearAll')}</button>
     <button className="primary" disabled={!auth.can_control||busy} onClick={()=>update({shortcuts:draft})}>{t('save')}</button>
    </div></section>
+   </div>
+   <div className="settings-column">
+   <section className="surface"><div className="section-title"><h2>{t('channels')}</h2><button disabled={!auth.can_control} onClick={onAdd}>{t('add')}</button></div>
+    {channels.map(c=><button className="channel-card" key={c.uid} onClick={()=>setChannel(c)}><Avatar name={c.alias} url={c.face}/><span><strong>{c.alias}</strong><small>UID {c.uid}</small></span><i className="channel-dot" style={{backgroundColor:c.accent}}/></button>)}
+    {!channels.length&&<p className="subtle">{t('onboarding')}</p>}
+   </section>
    <section className="surface"><h2><Shield size={19}/>{t('tools')}</h2><p>FFmpeg · {t(capability?.ffmpeg?'available':'unavailable')} / FFprobe · {t(capability?.ffprobe?'available':'unavailable')}</p>
     {auth.owner&&<><form className="fields" onSubmit={e=>{e.preventDefault();update({ffmpeg_path:ffmpeg,ffprobe_path:ffprobe})}}>
      <label>{t('ffmpegPath')}<input value={ffmpeg} onChange={e=>setFFmpeg(e.target.value)}/></label>
@@ -90,7 +96,12 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
     </form>
     <button disabled={!roots.length} onClick={onBrowse}><FolderOpen size={17}/>{t('browse')}</button></>}
    </section>
+   </div>
   </div>
+  {auth.owner&&<section className="surface"><h2>{t('desktopActions')}</h2><div className="button-row">
+   {([['launch','desktopLaunch'],['direct','desktopDirect'],['register','registerProtocol']] as const).map(([action,label])=>
+    <button key={action} disabled={busy} onClick={()=>{setBusy(true);setMessage('');void api('/desktop/action','POST',{action}).then(()=>setMessage(t('saved'))).catch(report).finally(()=>setBusy(false))}}>{t(label)}</button>)}
+  </div></section>}
   {auth.owner&&<footer className="button-row"><button className="danger" onClick={onStop}>{t('stop')}</button></footer>}
   {channel&&<EditChannel channel={channel} t={t} value={value} canEdit={auth.can_control} onClose={()=>setChannel(undefined)} reload={reload}/>}
  </main>

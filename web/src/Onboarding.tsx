@@ -50,7 +50,7 @@ export function Welcome({channels,last,t,onChoose,onAdd,onQR,canAdd,owner}:{
    <div className="echo-orbits" aria-hidden="true"><i/><i/><i/><i/><Mark/></div>
    <div className="intro-content">
     <p className="kicker"><Radio size={16}/> EchoCast · {t('brand')}</p>
-    <h1>{t('welcome')}</h1>
+    <h1>{t('welcome').split('，').map((phrase,i)=><span key={phrase}>{i===0?phrase+'，':phrase}</span>)}</h1>
     <p className="intro-detail">{t('welcomeDetail')}</p>
     <div className="button-row">
      {canAdd&&<button className="primary" onClick={onAdd}><Plus size={18}/>{t('add')}</button>}
@@ -167,10 +167,10 @@ export function AddChannel({onClose,onChanged,revision,auth,t}:{onClose:()=>void
  }
  const profile=profiles.find(c=>c.uid===uid)
  return <Modal title={t('add')} onClose={onClose} t={t}>
-  <div className="segmented">
+  {auth.logged_in&&<div className="segmented">
    <button className={mode==='single'?'selected':''} onClick={()=>setMode('single')}>{t('probe')}</button>
-   {auth.logged_in&&<button className={mode==='import'?'selected':''} onClick={()=>setMode('import')}>{t('import')}</button>}
-  </div>
+   <button className={mode==='import'?'selected':''} onClick={()=>setMode('import')}>{t('import')}</button>
+  </div>}
   {mode==='single'?<>
    <form className="button-row" onSubmit={e=>{e.preventDefault();void probe()}}>
     <input aria-label={t('uid')} placeholder={t('uid')} value={value} onChange={e=>setValue(e.target.value)} required/>

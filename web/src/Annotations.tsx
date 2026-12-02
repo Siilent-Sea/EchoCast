@@ -1,17 +1,22 @@
 import {useEffect,useState,type RefObject} from 'react'
 import {BookmarkPlus, ScanLine} from 'lucide-react'
-import {api,APIError} from './api'
+import {api,APIError,query} from './api'
 import {errorText} from './ui'
-import {timestamp,type Annotation,type Candidate,type Job,type MediaRef} from './types'
+import {timestamp,type AnalysisRun,type Annotation,type Candidate,type Job,type MediaRef} from './types'
 import type{Key,T} from './i18n'
 
-export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffmpeg}:{
+export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffmpeg,onRun}:{
  path:string;media:MediaRef;set:Annotation;setValue:(v:Annotation)=>void;
- video:RefObject<HTMLVideoElement|null>;markRef:RefObject<(()=>void)|null>;t:T;canEdit:boolean;ffmpeg:boolean
+ video:RefObject<HTMLVideoElement|null>;markRef:RefObject<(()=>void)|null>;t:T;canEdit:boolean;ffmpeg:boolean;onRun?:(run:AnalysisRun)=>void
 }){
  const jobStorage="echo-analysis:"+path
  const [draft,setDraft]=useState(set)
  const [job,setJob]=useState<Job>()
+ const [fusion,setFusion]=useState<AnalysisRun>()
+ const [freeze,setFreeze]=useState(8)
+ const [freezeNoise,setFreezeNoise]=useState(.005)
+ const [edits,setEdits]=useState<{candidate_id:string;with_candidate_id?:string;cut_ms?:number}[]>([])
+ const run=fusion||job?.run
  const [preset,setPreset]=useState('standard')
  const [noise,setNoise]=useState(-38)
  const [silence,setSilence]=useState(4)
@@ -19,6 +24,7 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
  const [notice,setNotice]=useState('')
  const [busy,setBusy]=useState(false)
  const [dirty,setDirty]=useState(false)
+ useEffect(()=>{if(run)onRun?.(run)},[run])
  useEffect(()=>{setDraft(set);setDirty(false)},[set])
  const report=(e:unknown)=>setNotice(errorText(e,t))
  const change=(chapters:Candidate[],marks=draft.marks_ms)=>{setDraft({...draft,chapters,marks_ms:marks});setDirty(true)}
@@ -34,13 +40,15 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
  useEffect(()=>{markRef.current=mark;return()=>{markRef.current=null}})
  useEffect(()=>{
   const id=sessionStorage.getItem(jobStorage)
-  if(!id)return
   const controller=new AbortController()
+  const latest=()=>void api<AnalysisRun>('/segments/latest'+query({media_ref:JSON.stringify(media)}),'GET',undefined,controller.signal)
+   .then(v=>{if(!controller.signal.aborted)setFusion(v)}).catch(()=>{})
+  if(!id){latest();return()=>controller.abort()}
   void api<Job>('/segments/jobs/'+id,'GET',undefined,controller.signal).then(result=>{
    if(!controller.signal.aborted)setJob(result)
   }).catch(e=>{
    if(controller.signal.aborted)return
-   if(e instanceof APIError&&e.status===404)sessionStorage.removeItem(jobStorage)
+   if(e instanceof APIError&&e.status===404){sessionStorage.removeItem(jobStorage);latest()}
    else report(e)
   })
   return()=>controller.abort()
@@ -61,18 +69,29 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
   }catch(e){report(e)}finally{setBusy(false)}
  }
  const apply=async()=>{
-  if(!job?.run)return
+  if(!run)return
   setBusy(true)
   try{
    const [route,query]=path.split('?')
-   const result=await api<Annotation>(route+'/apply?'+query,'POST',{run_id:job.run.run_id,base_revision:draft.revision,decisions:Object.entries(decisions).map(([candidate_id,action])=>({candidate_id,action}))})
-   setValue(result);decide({})
+   const result=await api<Annotation>(route+'/apply?'+query,'POST',{run_id:run.run_id,base_revision:draft.revision,decisions:Object.entries(decisions).map(([candidate_id,action])=>({candidate_id,action})),edits})
+   setValue(result);decide({});setEdits([])
+  }catch(e){report(e)}finally{setBusy(false)}
+ }
+ const request=(presetName:string)=>({media_ref:media,smart:true,preset_name:presetName,
+  params:{noise_db:noise,min_silence_sec:silence,freeze_noise:freezeNoise,min_freeze_sec:freeze}})
+ const refuse=async(presetName:string)=>{
+  setPreset(presetName)
+  if(!run)return
+  setBusy(true);setNotice('')
+  try{
+   setFusion(await api<AnalysisRun>('/segments/refusion','POST',request(presetName)))
+   decide({});setEdits([])
   }catch(e){report(e)}finally{setBusy(false)}
  }
  const start=async()=>{
-  setNotice('');decide({});setBusy(true)
+  setNotice('');decide({});setEdits([]);setFusion(undefined);setBusy(true)
   try{
-   const result=await api<Job>('/segments/jobs','POST',{media_ref:media,preset_name:preset,params:{noise_db:noise,min_silence_sec:silence}})
+   const result=await api<Job>('/segments/jobs','POST',request(preset))
    sessionStorage.setItem(jobStorage,result.id)
    setJob(result)
   }
@@ -116,21 +135,47 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
   </article>)}
   <h3><ScanLine size={18}/>{t('analysis')}</h3>
   <div className="button-row">
-   <select aria-label={t('analysis')} value={preset} onChange={e=>setPreset(e.target.value)}>{(['standard','loose','strict','custom'] as Key[]).map(p=><option key={p} value={p}>{t(p)}</option>)}</select>
+   <select aria-label={t('analysis')} value={preset} onChange={e=>void refuse(e.target.value)}>{(['standard','loose','strict','custom'] as Key[]).map(p=><option key={p} value={p}>{t(p)}</option>)}</select>
    {preset==='custom'&&<><label>dB <input type="number" min={-100} max={-5} value={noise} onChange={e=>setNoise(+e.target.value)}/></label><label>{t('interval')} <input type="number" min={0.25} max={120} step={.25} value={silence} onChange={e=>setSilence(+e.target.value)}/></label></>}
    <button onClick={()=>void start()} disabled={!canEdit||busy||!ffmpeg||!!active}>{t('analyze')}</button>
    {active&&<button onClick={()=>void api('/segments/jobs/'+job.id,'DELETE').catch(report)}>{t('cancel')}</button>}
   </div>
+  {preset==='custom'&&<div className="button-row">
+   <label>{t('freezeNoise')} <input type="number" min={.001} max={.05} step={.001} value={freezeNoise} onChange={e=>setFreezeNoise(+e.target.value)}/></label>
+   <label>{t('freezeWindow')} <input type="number" min={1} max={120} step={1} value={freeze} onChange={e=>setFreeze(+e.target.value)}/></label>
+   {run&&<button disabled={busy||!canEdit} onClick={()=>void refuse('custom')}>{t('refuse')}</button>}
+  </div>}
+  {run?.missing_inputs.length? <p role="status" className="notice">{t('insufficient')} · {run.missing_inputs.join(' / ')}</p>:null}
   {!ffmpeg&&<p className="subtle">{t('ffmpegMissing')}</p>}
   {active&&<progress value={job.progress} max={100}/>}
   {job?.phase==='failed'&&<p role="alert">{t('error')}</p>}
-  {job?.run?.candidates.length===0&&<p>{t('noCandidates')}</p>}
-  {job?.run?.candidates.map(c=><div className="candidate" key={c.candidate_id}>
-   <button className="time-code" onClick={()=>seek(c.start_ms)}>{timestamp(c.start_ms/1000)}–{timestamp(c.end_ms/1000)}</button>
-   <span>{t('autoSource')}</span>
-   {(['accept','reject'] as const).map(action=><button className={decisions[c.candidate_id]===action?'selected':''} key={action} onClick={()=>decide({...decisions,[c.candidate_id]:action})}>{t(action)}</button>)}
-  </div>)}
-  {!!job?.run?.candidates.length&&<button className="primary" disabled={!canEdit||busy||dirty||!Object.keys(decisions).length} onClick={()=>void apply()}>{t('apply')}</button>}
+  {run?.candidates.length===0&&<p>{t('noCandidates')}</p>}
+  {run?.candidates.map((c,i)=>{
+   const edited=edits.some(e=>e.candidate_id===c.candidate_id||e.with_candidate_id===c.candidate_id)
+   const next=run.candidates.slice(i+1).find(v=>v.track===c.track&&v.kind===c.kind)
+   const merge=next&&next.start_ms-c.end_ms<=1000
+   const change=(edit:typeof edits[number])=>{
+    setEdits(v=>[...v,edit])
+    const copy={...decisions}
+    delete copy[c.candidate_id]
+    if(edit.with_candidate_id)delete copy[edit.with_candidate_id]
+    decide(copy)
+   }
+   return <div className="candidate" key={c.candidate_id}>
+    <button className="time-code" onClick={()=>seek(c.start_ms)}>{timestamp(c.start_ms/1000)}–{timestamp(c.end_ms/1000)}</button>
+    <span>{t(c.source==='comment_timestamp'?'commentSource':c.source==='manual'?'manualSource':'autoSource')}</span>
+    <span className="tag">{t(c.kind as Key)} · {Math.round(c.confidence*100)}%</span>
+    {(['accept','reject'] as const).map(action=><button disabled={edited||!canEdit} className={decisions[c.candidate_id]===action?'selected':''} key={action} onClick={()=>decide({...decisions,[c.candidate_id]:action})}>{t(action)}</button>)}
+    <button disabled={edited||!canEdit||c.end_ms-c.start_ms<2000} onClick={()=>{
+     const clock=now()
+     change({candidate_id:c.candidate_id,cut_ms:clock>c.start_ms&&clock<c.end_ms?clock:Math.round((c.start_ms+c.end_ms)/2)})
+    }}>{t('split')}</button>
+    <button disabled={!merge||edited||!canEdit||edits.some(e=>e.candidate_id===next?.candidate_id||e.with_candidate_id===next?.candidate_id)}
+     onClick={()=>{if(next)change({candidate_id:c.candidate_id,with_candidate_id:next.candidate_id})}}>{t('merge')}</button>
+    {edited&&<button onClick={()=>setEdits(v=>v.filter(e=>e.candidate_id!==c.candidate_id&&e.with_candidate_id!==c.candidate_id))}>{t('cancel')}</button>}
+   </div>
+  })}
+  {!!run?.candidates.length&&<button className="primary" disabled={!canEdit||busy||dirty||!Object.keys(decisions).length&&!edits.length} onClick={()=>void apply()}>{t('apply')}</button>}
   {notice&&<p role="alert">{notice}</p>}
  </section>
 }

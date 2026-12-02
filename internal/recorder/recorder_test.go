@@ -76,10 +76,12 @@ func TestConcurrentSplitStopDiskPressureAndSidecar(t *testing.T) {
 	var free atomic.Uint64
 	free.Store(2 << 30)
 	var active atomic.Int32
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
 	started := make(chan struct{}, 8)
 	chatReady := make(chan struct{}, 8)
 	m := New(context.Background(), Dependencies{
-		DataDir: data, Index: doc, Settings: func() (Settings, []Room) { return cfg, []Room{room} },
+		Now: func() time.Time { return time.Unix(0, now.Load()) }, DataDir: data, Index: doc, Settings: func() (Settings, []Room) { return cfg, []Room{room} },
 		Root:    func(id string) (store.RootGrant, bool) { return root, id == root.ID },
 		Resolve: func(context.Context, Room) (Source, error) { return Source{Live: true, Title: "Test"}, nil },
 		Capture: func(ctx context.Context, _ Source, w io.Writer) (string, error) {
@@ -112,18 +114,36 @@ func TestConcurrentSplitStopDiskPressureAndSidecar(t *testing.T) {
 			t.Fatal("recording event not reached")
 		}
 	}
+	waitWritten := func() {
+		t.Helper()
+		until := time.Now().Add(2 * time.Second)
+		for time.Now().Before(until) {
+			for _, item := range doc.Read().Fragments {
+				if item.State != "writing" {
+					continue
+				}
+				name := filepath.Join(output, item.RelativeDir, item.SidecarName)
+				if info, err := os.Stat(name); err == nil && info.Size() > 60 {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("sidecar did not write a complete row")
+	}
 	if err := m.Start(room, false); err != nil {
 		t.Fatal(err)
 	}
 	wait(started)
 	wait(chatReady)
-	time.Sleep(25 * time.Millisecond)
+	waitWritten()
+	now.Add(int64(10 * time.Second))
 	if !m.Split(room.ID) {
 		t.Fatal("manual split refused")
 	}
 	wait(started)
 	wait(chatReady)
-	time.Sleep(25 * time.Millisecond)
+	waitWritten()
 	var calls sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		if i%2 == 0 {

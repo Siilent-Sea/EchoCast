@@ -81,7 +81,7 @@ func (s *Server) recordingSource(ctx context.Context, room recorder.Room) (recor
 }
 func (s *Server) capture(ctx context.Context, source recorder.Source, output io.Writer) (string, error) {
 	flags := []string{"-hide_banner", "-loglevel", "warning", "-rw_timeout", "6000000", "-protocol_whitelist", "http,tcp,crypto",
-		"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "2", "-reconnect_max_retries", "2", "-f", source.Format}
+		"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "2", "-f", source.Format}
 	if source.Format == "hls" {
 		flags = append(flags, "-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0")
 	}
@@ -396,16 +396,21 @@ func (s *Server) recorderTemplate(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]string{"preview": name + ".flv"})
 }
 func (s *Server) recorderFolder(w http.ResponseWriter, r *http.Request) {
+	if err := s.openRecorderFolder(r.Context()); err != nil {
+		sendError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (s *Server) openRecorderFolder(ctx context.Context) error {
 	cfg, _ := s.recorderConfig()
 	root, ok := s.root(cfg.Root)
 	if !ok {
-		sendError(w, store.ErrRoot)
-		return
+		return store.ErrRoot
 	}
 	dir, err := root.Output(s.cfg.DataDir, ".", false)
 	if err != nil {
-		sendError(w, err)
-		return
+		return err
 	}
 	defer dir.Close()
 	name := "xdg-open"
@@ -415,11 +420,7 @@ func (s *Server) recorderFolder(w http.ResponseWriter, r *http.Request) {
 	case "windows":
 		name = "explorer.exe"
 	}
-	if err := exec.CommandContext(r.Context(), name, dir.Name()).Run(); err != nil {
-		sendError(w, err)
-		return
-	}
-	w.WriteHeader(204)
+	return exec.CommandContext(ctx, name, dir.Name()).Run()
 }
 func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("file_id")
@@ -474,53 +475,13 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-EchoCast-Duration-MS", strconv.FormatInt(fragment.DurationMS, 10))
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	if q.Get("format") == "mp4" {
-		s.replayMP4(w, r, f, idx, ms)
+		s.replayMP4(w, r, id, f, idx, ms)
 		return
 	}
 	w.Header().Set("Content-Type", "video/x-flv")
 	if r.Method != "HEAD" {
 		idx.Replay(w, f, ms)
 	}
-}
-func (s *Server) replayMP4(w http.ResponseWriter, r *http.Request, f *os.File, idx *media.FLVIndex, start int64) {
-	ff := s.ffPath()
-	if ff == "" {
-		problem(w, 503, "ffmpeg_unavailable")
-		return
-	}
-	w.Header().Set("Content-Type", "video/mp4")
-	if r.Method == "HEAD" {
-		return
-	}
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	complete := make(chan struct{})
-	go func() { defer close(complete); pw.CloseWithError(idx.Replay(pw, f, start)) }()
-	cw := &flushWriter{w: w}
-	args := []string{"-v", "error", "-protocol_whitelist", "pipe", "-f", "flv", "-i", "pipe:0", "-c", "copy", "-f", "mp4",
-		"-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"}
-	_, err := s.ff.Output(r.Context(), ff, args, pr, cw)
-	pr.Close()
-	<-complete
-	if err != nil && !cw.started && r.Context().Err() == nil {
-		sendError(w, err)
-	}
-}
-
-type flushWriter struct {
-	w       http.ResponseWriter
-	started bool
-}
-
-func (f *flushWriter) Write(p []byte) (int, error) {
-	c := http.NewResponseController(f.w)
-	c.SetWriteDeadline(time.Now().Add(12 * time.Second))
-	f.started = true
-	n, err := f.w.Write(p)
-	if err == nil {
-		err = c.Flush()
-	}
-	return n, err
 }
 func (s *Server) replayDanmaku(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.recorder.Danmaku(r.PathValue("file_id"))

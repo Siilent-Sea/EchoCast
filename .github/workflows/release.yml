@@ -1,0 +1,81 @@
+name: EchoCast release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      build_time: "${{ steps.meta.outputs.build_time }}"
+      version: "${{ steps.meta.outputs.version }}"
+    steps:
+      - id: meta
+        env:
+          TRUST_ROOT: "${{ vars.ECHOCAST_RELEASE_PUBLIC_KEY }}"
+        run: |
+          test -n "$TRUST_ROOT"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+  package:
+    needs: metadata
+    strategy:
+      matrix:
+        include:
+          - {runner: macos-15, os: darwin, arch: arm64}
+          - {runner: macos-15, os: darwin, arch: amd64}
+          - {runner: ubuntu-24.04, os: windows, arch: amd64}
+          - {runner: ubuntu-24.04, os: linux, arch: amd64}
+    runs-on: "${{ matrix.runner }}"
+    env:
+      ECHOCAST_VERSION: "${{ needs.metadata.outputs.version }}"
+      ECHOCAST_BUILD_TIME: "${{ needs.metadata.outputs.build_time }}"
+      ECHOCAST_RELEASE_PUBLIC_KEY: "${{ vars.ECHOCAST_RELEASE_PUBLIC_KEY }}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build
+      - env:
+          TARGET_OS: "${{ matrix.os }}"
+          TARGET_ARCH: "${{ matrix.arch }}"
+        run: bash scripts/package_release.sh "$TARGET_OS" "$TARGET_ARCH" dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.os }}-${{ matrix.arch }}"
+          path: dist/release
+          if-no-files-found: error
+  publish:
+    needs: [metadata, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/release
+          merge-multiple: true
+      - env:
+          ECHOCAST_RELEASE_PUBLIC_KEY: "${{ vars.ECHOCAST_RELEASE_PUBLIC_KEY }}"
+          ECHOCAST_RELEASE_SIGNING_KEY: "${{ secrets.ECHOCAST_RELEASE_SIGNING_KEY }}"
+          VERSION: "${{ needs.metadata.outputs.version }}"
+        run: go run ./cmd/echocast-release dist/release "$VERSION" docs/release-notes.md
+      - env:
+          GH_TOKEN: "${{ github.token }}"
+        run: gh release create "$GITHUB_REF_NAME" dist/release/* --verify-tag --notes-file docs/release-notes.md
