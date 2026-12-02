@@ -67,12 +67,16 @@ type diagnosticPreview struct {
 	At      time.Time
 }
 
-var diagnosticSecrets = regexp.MustCompile(`(?i)(sessdata|bili_jct|buvid[34]|b_nut|control_token|qrcode_key|x-echocast-csrf|x-echocast-control-token|authorization|subp?|x-xsrf-token|cookies?|set-cookie)\s*[:=]\s*[^\r\n]+`)
+var diagnosticSecrets = regexp.MustCompile(`(?i)(sessdata|bili_jct|buvid[34]|b_nut|control_token|qrcode_key|refresh(?:_|%5f)(?:token|csrf)|x-echocast-csrf|x-echocast-control-token|authorization|subp?|x-xsrf-token|cookies?|set-cookie)(?:\\?["']|%2[27])?\s*(?:[:=]|%3[ad])\s*[^\r\n]+`)
 var diagnosticURL = regexp.MustCompile(`(?i)(https?://[^\s<>?#"']+)[?#][^\s<>"']+`)
 var diagnosticHome = regexp.MustCompile(`(?i)(/users/|/home/|[a-z]:\\users\\)[^\r\n"']+`)
 
-func redactNote(note string) string {
-	note = diagnosticSecrets.ReplaceAllString(note, "${1}=[redacted]")
+func redactNote(note, token string) string {
+	note = diagnosticSecrets.ReplaceAllString(note, "[redacted credential]")
+	if token != "" {
+		note = strings.ReplaceAll(note, url.QueryEscape(token), "[redacted]")
+		note = strings.ReplaceAll(note, token, "[redacted]")
+	}
 	note = diagnosticURL.ReplaceAllString(note, "${1}?[redacted]")
 	return diagnosticHome.ReplaceAllString(note, "[redacted path]")
 }
@@ -94,7 +98,7 @@ func (s *Server) diagnosticTail() []diagnosticLog {
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || !slices.Contains([]string{"service_started", "service_stopped", "catalog_refresh_failed"}, fields[2]) {
+		if len(fields) != 3 || !slices.Contains([]string{"service_started", "service_stopped", "catalog_refresh_failed", "bilibili_keepalive_confirm_failed"}, fields[2]) {
 			continue
 		}
 		ts, err := time.Parse("2006/01/02 15:04:05", fields[0]+" "+fields[1])
@@ -158,7 +162,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		ActiveChildren: s.ff.Active(), QueueDrops: s.dm.Drops.Load() + s.events.drops.Load(), MainCooldown: int(main.Seconds()), LiveCooldown: int(live.Seconds()),
 		Streams: s.streams.Load(), AccountGen: s.Bili.Generation(), Log: s.diagnosticTail()}
 	payload := diagnosticPayload{Record: record}
-	payload.Attachments.Feedback = redactNote(p.Feedback)
+	payload.Attachments.Feedback = redactNote(p.Feedback, s.Bili.Cred.Read().RefreshToken)
 	payload.Attachments.Screenshots = images
 	id := ""
 	if owner(r) {

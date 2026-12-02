@@ -3,14 +3,27 @@ import {ArrowRight,Plus,Radio,ScanLine,Search} from 'lucide-react'
 import {api,query} from './api'
 import {Avatar,Mark,Modal,errorText} from './ui'
 import type {Channel,Profile,Status} from './types'
-import type {T} from './i18n'
+import type {Locale,T} from './i18n'
 
-export function QR({onClose,onSigned,status,t}:{onClose:()=>void;onSigned:()=>void;status:Status;t:T}){
+export function AccountKeepalive({status,locale,t}:{status:Status;locale:Locale;t:T}){
+ const label=status.session_expired?'sessionExpired':status.keepalive_enabled?'keepaliveEnabled':status.logged_in?'keepaliveLegacy':'guest'
+ const times=[['keepaliveLastRefresh',status.last_refreshed_at],['keepaliveLastCheck',status.last_refresh_check_at]] as const
+ return <div className={'account-keepalive'+(status.session_expired?' notice':'')} role="status">
+  <strong>{t(label)}</strong>
+  {times.map(([key,value])=>value&&<small key={key}>{t(key)} · <time dateTime={value}>{new Date(value).toLocaleString(locale)}</time></small>)}
+ </div>
+}
+
+export function QR({onClose,onSigned,onChecked,status,locale,t}:{onClose:()=>void;onSigned:()=>void;onChecked:(status:Status)=>void;status:Status;locale:Locale;t:T}){
  const [qr,setQR]=useState<{id:string;image:string}>()
  const [feedback,setFeedback]=useState('')
  const [generation,setGeneration]=useState(0)
+ const [checking,setChecking]=useState(false)
+ const [checkFailed,setCheckFailed]=useState(false)
+ const hasAccount=status.logged_in||status.session_expired||status.keepalive_enabled
+ const scanning=!hasAccount||generation>0
  useEffect(()=>{
-  if(status.logged_in&&generation===0)return
+  if(!scanning)return
   const controller=new AbortController()
   let timer=0
   const generate=async()=>{
@@ -32,12 +45,25 @@ export function QR({onClose,onSigned,status,t}:{onClose:()=>void;onSigned:()=>vo
   }
   void generate()
   return()=>{controller.abort();clearTimeout(timer)}
- },[generation,status.logged_in])
- return <Modal title={t('qr')} onClose={onClose} t={t}>
-  {status.logged_in&&generation===0?<div className="stack">
-   <div className="profile-row"><Avatar name={status.name||'B'} url={status.face} size={48}/><strong>{status.name||'Bilibili'}</strong><span>UID {status.uid}</span>{!!status.vip&&<span className="tag">VIP</span>}</div>
-   <div className="button-row"><button onClick={()=>{setQR(undefined);setGeneration(1)}}>{t('qr')}</button><button onClick={()=>void api('/auth/logout','POST',{}).then(()=>{onSigned();onClose()}).catch(e=>setFeedback(errorText(e,t)))}>{t('signOut')}</button></div>
-  </div>:<div className="qr-body"><p>{t('qrDetail')}</p>{qr?<img alt={t('qr')} src={qr.image}/>:<p>{t('check')}</p>}</div>}
+ },[generation,scanning])
+ const check=async()=>{
+  setChecking(true);setCheckFailed(false)
+  try{onChecked(await api<Status>('/auth/keepalive/check','POST'))}
+  catch{setCheckFailed(true)}
+  finally{setChecking(false)}
+ }
+ return <Modal title={t(scanning?'qr':'biliAccount')} onClose={onClose} t={t}>
+  {hasAccount&&<div className="stack">
+   {status.logged_in&&!scanning&&<div className="profile-row"><Avatar name={status.name||'B'} url={status.face} size={48}/><strong>{status.name||'Bilibili'}</strong><span>UID {status.uid}</span>{!!status.vip&&<span className="tag">VIP</span>}</div>}
+   <AccountKeepalive status={status} locale={locale} t={t}/>
+   {!scanning&&<div className="button-row">
+    {(status.keepalive_enabled||status.session_expired)&&<button type="button" disabled={checking} onClick={()=>void check()}>{t(checking?'keepaliveChecking':'keepaliveCheck')}</button>}
+    <button type="button" onClick={()=>{setQR(undefined);setGeneration(1)}}>{t('qr')}</button>
+    <button type="button" onClick={()=>void api('/auth/logout','POST',{}).then(()=>{onSigned();onClose()}).catch(e=>setFeedback(errorText(e,t)))}>{t('signOut')}</button>
+   </div>}
+   {checkFailed&&!scanning&&<p className="notice" role="alert">{t('keepaliveCheckFailed')}</p>}
+  </div>}
+  {scanning&&<div className="qr-body"><p>{t('qrDetail')}</p>{qr?<img alt={t('qr')} src={qr.image}/>:<p>{t('check')}</p>}</div>}
   {feedback&&<div role="alert">{feedback} <button onClick={()=>{setFeedback('');setQR(undefined);setGeneration(n=>n+1)}}>{t('retry')}</button></div>}
  </Modal>
 }

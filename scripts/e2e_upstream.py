@@ -168,15 +168,35 @@ class E2EHandler(Handler):
         ]
 
     def do_POST(self):
-        if urlsplit(self.path).path=="/msg/send":
+        path=urlsplit(self.path).path
+        if path in ("/msg/send","/x/passport-login/web/cookie/refresh","/x/passport-login/web/confirm/refresh"):
             length=int(self.headers.get("Content-Length","0"))
             form=parse_qs(self.rfile.read(length).decode())
+        if path=="/msg/send":
             if form.get("dm_type")==["1"]:
                 options=json.loads(form["emoticonOptions"][0])
                 if options["pkg_id"]!=2 or options["pkg_name"]!="房间表情" or options["emoji"]!="回声" or options["url"]!="https://i.hdslb.com/avatar.png" or options["emoticon_unique"]!=form["msg"][0]:
                     return self.reply(b'{"code":-400}')
             return self.reply(b'{"code":0,"data":{}}')
+        if path=="/x/passport-login/web/cookie/refresh":
+            if "SESSDATA=local-fixture;" not in self.headers.get("Cookie","") or form!={"csrf":["local-fixture-csrf"],
+                "refresh_csrf":["fixture-correspond"],"source":["main_web"],"refresh_token":["fixture-refresh-before"]}:
+                return self.reply(b'{"code":-400}')
+            return self.login_reply(b'{"code":0,"data":{"refresh_token":"fixture-refresh-after"}}',"rotated-fixture","rotated-fixture-csrf")
+        if path=="/x/passport-login/web/confirm/refresh":
+            if "SESSDATA=rotated-fixture;" not in self.headers.get("Cookie","") or form!={"csrf":["rotated-fixture-csrf"],"refresh_token":["fixture-refresh-before"]}:
+                return self.reply(b'{"code":-400}')
+            return self.reply(b'{"code":0}')
         self.no_body(404)
+
+    def login_reply(self,payload,session,csrf):
+        self.send_response(200)
+        self.send_header("Set-Cookie",f"SESSDATA={session}; Path=/")
+        self.send_header("Set-Cookie",f"bili_jct={csrf}; Path=/")
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_GET(self):
         route=urlsplit(self.path)
@@ -192,16 +212,14 @@ class E2EHandler(Handler):
         if path=="/x/passport-login/web/qrcode/generate":
             result={"url":"https://passport.bilibili.com/echo-fixture","qrcode_key":"fixture-login"}
         elif path=="/x/passport-login/web/qrcode/poll":
-            payload=b'{"code":0,"data":{"code":0}}'
-            self.send_response(200)
-            self.send_header("Set-Cookie","SESSDATA=local-fixture; Path=/")
-            self.send_header("Set-Cookie","bili_jct=local-fixture-csrf; Path=/")
-            self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-        elif path=="/x/web-interface/nav" and "SESSDATA=local-fixture" in self.headers.get("Cookie",""):
+            return self.login_reply(b'{"code":0,"data":{"code":0,"refresh_token":"fixture-refresh-before"}}',"local-fixture","local-fixture-csrf")
+        elif path=="/x/passport-login/web/cookie/info":
+            if query.get("csrf")==["a"*32]:
+                return self.reply(b'{"code":-101}')
+            result={"refresh":query.get("csrf")==["local-fixture-csrf"],"timestamp":int(time.time()*1000)}
+        elif re.fullmatch(r"/correspond/1/[0-9a-f]{256}",path):
+            return self.reply(b'<div id="1-name">fixture-correspond</div>',"text/html")
+        elif path=="/x/web-interface/nav" and any("SESSDATA="+name in self.headers.get("Cookie","") for name in ("local-fixture","rotated-fixture")):
             result={"isLogin":True,"mid":81000999,"uname":"Echo Fixture","wbi_img":{"img_url":"https://i.hdslb.com/"+"a"*32+".png","sub_url":"https://i.hdslb.com/"+"b"*32+".png"}}
         elif path=="/x/polymer/web-dynamic/v1/feed/space":
             result={"items":[{"id_str":"1","modules":{"module_author":{"pub_ts":1700000000},"module_dynamic":{"desc":{"text":"合成预约消息"},"additional":{"type":"ADDITIONAL_TYPE_RESERVE","reserve":{"title":"合成直播预约"}}}}}],"has_more":False}

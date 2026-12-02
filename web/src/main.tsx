@@ -128,17 +128,20 @@ function App(){
  const random=useRef<(()=>void)|null>(null)
  const authGeneration=useRef(-1)
  const report=(err:unknown)=>setBanner(errorText(err,t))
+ const applyAuth=(s:Status)=>{
+  if(authGeneration.current!==s.account_gen){
+   authGeneration.current=s.account_gen
+   setChat([]);setRoomFeed({});radioResume.current.clear()
+  }
+  setAuth(s);setPairRequired(false);setCooldown(Math.max(s.main_cooldown_sec,s.live_cooldown_sec))
+ }
  const refreshStatus=async()=>{
   const request=++statusSequence.current
   setChecking(true)
   try{
    const s=await loadStatus()
    if(request!==statusSequence.current)return
-   if(authGeneration.current!==s.account_gen){
-    authGeneration.current=s.account_gen
-    setChat([]);setRoomFeed({});radioResume.current.clear()
-   }
-   setAuth(s);setPairRequired(false);setCooldown(Math.max(s.main_cooldown_sec,s.live_cooldown_sec))
+   applyAuth(s)
   }catch(e){
    if(request!==statusSequence.current)return
    if(e instanceof APIError&&e.status===401){setPairRequired(true);setAuth(undefined)}else report(e)
@@ -476,11 +479,15 @@ function App(){
    {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t}/>}
    {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
    {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} catalogVersion={revisionTick} onClose={()=>setDrawer(false)}/>}
-   {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} edit={edit} reload={reload}
+   {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} locale={locale} edit={edit} reload={reload} onAccount={()=>setOverlay('qr')}
     onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance} onToolsInstalled={refreshTools}/>}
    {screen==='about'&&<About t={t} capability={capability} revision={epgRevision} channels={channels} onUpdate={()=>void checkUpdate()} onDiagnostics={()=>setOverlay('diagnostics')} stale={stale}/>}
    {overlay==='add'&&<AddChannel revision={settings.revision} auth={auth} t={t} onClose={()=>setOverlay(null)} onChanged={()=>void reload().catch(report)}/>}
-   {overlay==='qr'&&auth.owner&&<QR status={auth} t={t} onClose={()=>setOverlay(null)} onSigned={()=>void refreshStatus()}/>}
+   {overlay==='qr'&&auth.owner&&<QR status={auth} t={t} locale={locale} onClose={()=>setOverlay(null)} onSigned={()=>void refreshStatus()} onChecked={value=>{
+    if(value.account_gen<authGeneration.current)return
+    statusSequence.current++
+    applyAuth(value);setChecking(false)
+   }}/>}
    {overlay==='local'&&auth.owner&&<LocalBrowser roots={settings.roots||[]} t={t} onClose={()=>setOverlay(null)} capability={capability} onToolsInstalled={refreshTools} defaultMuted={settings.default_muted}/>}
    {overlay==='diagnostics'&&<Diagnostics t={t} onClose={()=>setOverlay(null)} owner={auth.owner} view={screen} theme={theme} locale={locale}/>}
    {overlay==='shortcutHelp'&&<Modal title={t('shortcuts')} t={t} onClose={()=>setOverlay(null)}>

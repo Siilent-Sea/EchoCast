@@ -16,6 +16,7 @@ export interface Settings {tray_enabled:boolean;
 export type View='radio'|'live'|'epg'|'settings'|'about'|'playlist'|'wall'|'dashboard'|'recorder'|'social'|'insights'
 export interface Status {
   owner:boolean; can_control:boolean; csrf:string; logged_in:boolean; insecure_lan:boolean; has_bili_csrf:boolean
+  keepalive_enabled:boolean; session_expired:boolean; last_refreshed_at:string|null; last_refresh_check_at:string|null
   account_gen:number; main_cooldown_sec:number; live_cooldown_sec:number; uid?:string; name?:string; face?:string; vip?:number
 }
 export interface DetectedTool {path:string;source:'custom'|'managed'|'path'|'missing'}

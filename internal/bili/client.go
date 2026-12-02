@@ -25,6 +25,8 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const Main = "https://api.bilibili.com"
 const Live = "https://api.live.bilibili.com"
 const Passport = "https://passport.bilibili.com"
+const webOrigin = "https://www.bilibili.com"
+const navPath = "/x/web-interface/nav"
 
 var ErrCooldown = errors.New("bilibili cooldown")
 var ErrLogin = errors.New("bilibili sign-in required")
@@ -77,6 +79,8 @@ type Client struct {
 	cache                    map[string]cached
 	wbi                      string
 	wbiExpiry                time.Time
+	wbiSession               string
+	keepalive                keepaliveProtocol
 	tokens                   float64
 	refill                   time.Time
 }
@@ -85,7 +89,7 @@ func New(cred *store.Document[store.Credentials], transport http.RoundTripper) *
 	if transport == nil {
 		transport = media.NewTransport()
 	}
-	return &Client{http: &http.Client{Transport: transport, Timeout: 16 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Cred: cred, now: time.Now, cache: map[string]cached{}, tokens: 12, refill: time.Now()}
+	return &Client{http: &http.Client{Transport: transport, Timeout: 16 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Cred: cred, now: time.Now, cache: map[string]cached{}, tokens: 12, refill: time.Now(), keepalive: webKeepalive}
 }
 func (c *Client) Generation() uint64 { return c.Cred.Read().AccountGen }
 func (c *Client) Cookies(a store.Credentials, anon bool) string {
@@ -101,6 +105,9 @@ func (c *Client) Cookies(a store.Credentials, anon bool) string {
 	if !anon {
 		add("SESSDATA", a.Session)
 		add("bili_jct", a.CSRF)
+		for _, name := range webCookieNames {
+			add(name, a.WebCookies[name])
+		}
 	}
 	return strings.Join(cookies, "; ")
 }
@@ -167,7 +174,7 @@ func (c *Client) call(ctx context.Context, base, endpoint, query string, form ur
 	req.Header.Set("User-Agent", UA)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
-	origin := "https://www.bilibili.com"
+	origin := webOrigin
 	if base == Live {
 		origin = "https://live.bilibili.com"
 	}
@@ -271,15 +278,26 @@ func Sign(params url.Values, key string, now time.Time) string {
 	sum := md5.Sum([]byte(encoded + key))
 	return encoded + "&w_rid=" + hex.EncodeToString(sum[:])
 }
+
+// Login and cookie rotation version nav and WBI independently of media handles.
+func sessionCacheKey(a store.Credentials) string {
+	key := strconv.FormatUint(a.AccountGen, 10)
+	if a.LastRefreshedAt != nil {
+		key += ":" + a.LastRefreshedAt.Format(time.RFC3339Nano)
+	}
+	return key
+}
+
 func (c *Client) key(ctx context.Context, a store.Credentials, stale string) (string, error) {
-	v, err, _ := c.flight.Do("wbi", func() (any, error) {
+	session := sessionCacheKey(a)
+	v, err, _ := c.flight.Do("wbi:"+session, func() (any, error) {
 		c.mu.Lock()
-		cached, expiry := c.wbi, c.wbiExpiry
+		cached, expiry, version := c.wbi, c.wbiExpiry, c.wbiSession
 		c.mu.Unlock()
-		if cached != "" && cached != stale && c.now().Before(expiry) {
+		if version == session && cached != "" && cached != stale && c.now().Before(expiry) {
 			return cached, nil
 		}
-		raw, _, err := c.call(ctx, Main, "/x/web-interface/nav", "", nil, a, false, false)
+		raw, _, err := c.call(ctx, Main, navPath, "", nil, a, false, false)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +320,9 @@ func (c *Client) key(ctx context.Context, a store.Credentials, stale string) (st
 			mix[i] = full[wbiOrder[i]]
 		}
 		c.mu.Lock()
-		c.wbi, c.wbiExpiry = string(mix[:]), c.now().Add(6*time.Hour)
+		if sessionCacheKey(c.Cred.Read()) == session {
+			c.wbi, c.wbiExpiry, c.wbiSession = string(mix[:]), c.now().Add(6*time.Hour), session
+		}
 		c.mu.Unlock()
 		return string(mix[:]), nil
 	})
@@ -359,7 +379,11 @@ func (c *Client) getMetadata(ctx context.Context, base, endpoint string, q url.V
 	if err != nil {
 		return err
 	}
+	isNav := base == Main && endpoint == navPath
 	key := fmt.Sprintf("%d:%s%s?%s", a.AccountGen, base, endpoint, q.Encode())
+	if isNav {
+		key = "nav:" + sessionCacheKey(a) + "?" + q.Encode()
+	}
 	var data json.RawMessage
 	if fresh {
 		data, err = c.request(ctx, base, endpoint, q, nil, signed, false, false, a)
@@ -372,7 +396,8 @@ func (c *Client) getMetadata(ctx context.Context, base, endpoint string, q url.V
 	if err != nil {
 		return err
 	}
-	if c.Generation() != a.AccountGen {
+	latest := c.Cred.Read()
+	if latest.AccountGen != a.AccountGen || isNav && sessionCacheKey(latest) != sessionCacheKey(a) {
 		return store.ErrConflict
 	}
 	return json.Unmarshal(data, out)
@@ -420,13 +445,18 @@ func (c *Client) cached(ctx context.Context, key string, load func() (json.RawMe
 	}
 }
 func (c *Client) Change(session, csrf string, base uint64) error {
+	return c.changeAccount(webCookies{session: session, csrf: csrf}, "", base)
+}
+
+func (c *Client) changeAccount(cookies webCookies, token string, base uint64) error {
 	_, err := c.Cred.Edit(func(a *store.Credentials) error {
 		if a.AccountGen != base {
 			return store.ErrConflict
 		}
 		a.AccountGen++
-		a.Session = session
-		a.CSRF = csrf
+		a.ClearBilibiliSession()
+		cookies.apply(a)
+		a.RefreshToken = token
 		return nil
 	})
 	return err
@@ -441,11 +471,11 @@ type Account struct {
 }
 
 func (c *Client) Account(ctx context.Context) (Account, error) {
-	if c.Cred.Read().Session == "" {
+	if a := c.Cred.Read(); a.Session == "" || a.SessionExpired {
 		return Account{}, nil
 	}
 	var a Account
-	err := c.Get(ctx, Main, "/x/web-interface/nav", nil, false, &a)
+	err := c.Get(ctx, Main, navPath, nil, false, &a)
 	if err == nil && (!a.Login || a.UID == "" || a.UID == "0") {
 		return Account{}, ErrLogin
 	}
@@ -477,36 +507,29 @@ func (c *Client) PollQR(ctx context.Context, key string, gen uint64) (int, error
 		return 0, &APIError{raw.Code}
 	}
 	var data struct {
-		Code int    `json:"code"`
-		URL  string `json:"url"`
+		Code         *int   `json:"code"`
+		URL          string `json:"url"`
+		RefreshToken string `json:"refresh_token"`
 	}
-	if err := json.Unmarshal(raw.Data, &data); err != nil {
-		return 0, err
+	if json.Unmarshal(raw.Data, &data) != nil || data.Code == nil {
+		return 0, errors.New("invalid bilibili QR response")
 	}
-	if data.Code != 0 {
-		return data.Code, nil
+	if *data.Code != 0 {
+		return *data.Code, nil
 	}
-	var session, csrf string
-	for _, cookie := range cookies {
-		switch cookie.Name {
-		case "SESSDATA":
-			session = cookie.Value
-		case "bili_jct":
-			csrf = cookie.Value
-		}
-	}
+	auth := readWebCookies(cookies, c.now())
 	if u, e := url.Parse(data.URL); e == nil && media.Validate(u) == nil {
-		if session == "" {
-			session = u.Query().Get("SESSDATA")
+		if auth.session == "" {
+			auth.session = u.Query().Get("SESSDATA")
 		}
-		if csrf == "" {
-			csrf = u.Query().Get("bili_jct")
+		if auth.csrf == "" {
+			auth.csrf = u.Query().Get("bili_jct")
 		}
 	}
-	if session == "" || csrf == "" {
+	if auth.session == "" || auth.csrf == "" {
 		return 0, errors.New("incomplete bilibili credentials")
 	}
-	return 0, c.Change(session, csrf, gen)
+	return 0, c.changeAccount(auth, strings.TrimSpace(data.RefreshToken), gen)
 }
 
 // GuestGet uses only the persisted device identity.

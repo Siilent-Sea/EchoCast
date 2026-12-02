@@ -163,8 +163,12 @@ func (s *Server) accountCSRF(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	gen := s.Bili.Generation()
 	account, accountErr := s.Bili.Account(r.Context())
 	cred := s.Bili.Cred.Read()
+	if cred.AccountGen != gen || cred.SessionExpired {
+		account = bili.Account{}
+	}
 	csrf := s.lanCSRF
 	if owner(r) {
 		csrf = s.csrf
@@ -172,7 +176,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	_, main := s.Bili.MainBreaker.Snapshot(time.Now())
 	_, live := s.Bili.LiveBreaker.Snapshot(time.Now())
 	data := map[string]any{"owner": owner(r), "can_control": owner(r) || s.cfg.LanControl, "csrf": csrf, "paired": true, "insecure_lan": s.cfg.LAN && s.cfg.LanNoAuth,
-		"logged_in": account.Login, "account_gen": cred.AccountGen, "has_bili_csrf": cred.CSRF != "", "main_cooldown_sec": int(main.Seconds()), "live_cooldown_sec": int(live.Seconds())}
+		"logged_in": account.Login, "account_gen": cred.AccountGen, "has_bili_csrf": cred.CSRF != "", "main_cooldown_sec": int(main.Seconds()), "live_cooldown_sec": int(live.Seconds()),
+		"keepalive_enabled": cred.Session != "" && cred.RefreshToken != "" && !cred.SessionExpired, "session_expired": cred.SessionExpired,
+		"last_refreshed_at": cred.LastRefreshedAt, "last_refresh_check_at": cred.LastRefreshCheckAt}
 	if accountErr != nil {
 		data["account_unavailable"] = true
 	}
@@ -183,6 +189,18 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		data["vip"] = account.VIP
 	}
 	write(w, 200, data)
+}
+
+func (s *Server) checkKeepalive(w http.ResponseWriter, r *http.Request) {
+	if err := s.keepalive.Check(true); err != nil {
+		if err == store.ErrConflict {
+			problem(w, 409, "account_changed")
+		} else {
+			problem(w, 502, "keepalive_check_failed")
+		}
+		return
+	}
+	s.status(w, r)
 }
 func (s *Server) readSettings(w http.ResponseWriter, r *http.Request) {
 	value := s.settings.Read()

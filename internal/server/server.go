@@ -107,6 +107,7 @@ type Server struct {
 	settings                  *store.Document[Settings]
 	files                     *store.Document[localIndex]
 	Bili                      *bili.Client
+	keepalive                 *bili.Keepalive
 	Broker                    *media.Broker
 	ff                        *ffmpeg.Supervisor
 	jobs                      *segments.Jobs
@@ -170,6 +171,11 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	s.exports = make(chan struct{}, 2)
 	s.exporter = &exporter.Engine{FF: s.ff, Tools: func() (string, string) { return s.ffPath(), s.ffProbePath() }}
 	s.Bili = bili.New(cred, upstream)
+	s.keepalive = bili.NewKeepalive(ctx, s.Bili, func() {
+		if cfg.Logger != nil {
+			cfg.Logger.Print("bilibili_keepalive_confirm_failed")
+		}
+	})
 	s.Broker = media.New(media.Client(stream), s.Bili.Generation)
 	s.dm = danmaku.New(ctx, s.Bili)
 	s.dm.Observe(s.dashboard.Ingest)
@@ -188,6 +194,7 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	}, cfg.toolInstallOptions)
 	s.initializeRecorder()
 	s.initDesktop()
+	s.tasks.Go(s.keepalive.Run)
 	s.tasks.Go(s.sampleDaily)
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -400,6 +407,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET "+api+"/auth/qr/poll", s.pollQR)
 	m.HandleFunc("POST "+api+"/auth/csrf", s.accountCSRF)
 	m.HandleFunc("POST "+api+"/auth/logout", s.logout)
+	m.HandleFunc("POST "+api+"/auth/keepalive/check", s.checkKeepalive)
 	m.HandleFunc("GET "+api+"/settings", s.readSettings)
 	m.HandleFunc("PATCH "+api+"/settings", s.editSettings)
 	m.HandleFunc("GET "+api+"/channels", s.listChannels)

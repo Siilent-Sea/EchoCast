@@ -39,7 +39,7 @@ Packaged binaries may reside in read-only directories (`/Applications`, `Program
 1. **`.lock`** — OS-held exclusive lock (`flock` on Unix / `LockFileEx` on Windows) acquired on canonical `<DataDir>` before opening any writable store. Prevents two instances on different ports from corrupting the same data directory.
 2. **`instance.json`** (`0600` on Unix / owner-only ACL on Windows) — Active `{ instance_id, pid, host, port, build_time, control_token }`. Written after bind; removed on clean shutdown. Used for profile-bound single-instance detection and authenticated `--stop`.
 3. **`config.json`** (`schema_version: 1`) — App preferences, channel registry (strictly partitioned by streamer `uid`), shortcuts, startup view, recorder settings, manual category overrides, and owner-granted filesystem roots.
-4. **`credentials.json`** (created directly with `0600` mode on Unix / owner-only ACL on Windows—never `0644` then `chmod`; `schema_version: 1`) — `SESSDATA`, `bili_jct`, persisted `buvid3`/`buvid4`/`b_nut`, monotonic `account_gen`, and domain-isolated Weibo cookie jars. Never included in diagnostics or exports.
+4. **`credentials.json`** (created directly with `0600` mode on Unix / owner-only ACL on Windows—never `0644` then `chmod`; `schema_version: 1`) — Bilibili session cookies, web refresh token and check timestamps, persisted `buvid3`/`buvid4`/`b_nut`, monotonic `account_gen`, and domain-isolated Weibo cookie jars. Never included in diagnostics or exports. Cookie rotation commits the new credentials before confirm and preserves `account_gen`.
 5. **`store/` (Durable User-Authored State — NEVER cleared on cache purge)**:
    - `playlists.json` — User playlists, track favorites, custom tags.
    - `song_tags_override.json` — Upgrade-safe user overrides to bundled clean-room song tagging dictionary.
@@ -61,7 +61,7 @@ A single composition root in `cmd/echocast` owns the lifecycle of: `store`, `cre
 
 **Canonical `/api/v1/*` Route Namespace** (shared cleanly across M1, M2, M3):
 - **Health & Lifecycle**: `GET /api/v1/health`, `POST /api/v1/lifecycle/shutdown` *(owner/token)*, `GET /api/v1/capabilities` *(ffmpeg/ffprobe/os/buildinfo)*.
-- **Auth & Pairing**: `POST /api/v1/auth/lan-unlock`, `GET /api/v1/auth/status`, `POST /api/v1/auth/qr/generate` *(owner)*, `GET /api/v1/auth/qr/poll` *(owner)*, `POST /api/v1/auth/csrf` *(owner)*, `POST /api/v1/auth/logout` *(owner)*, `POST /api/v1/auth/weibo/*` *(owner, M2)*.
+- **Auth & Pairing**: `POST /api/v1/auth/lan-unlock`, `GET /api/v1/auth/status`, `POST /api/v1/auth/qr/generate` *(owner)*, `GET /api/v1/auth/qr/poll` *(owner)*, `POST /api/v1/auth/csrf` *(owner)*, `POST /api/v1/auth/logout` *(owner)*, `POST /api/v1/auth/keepalive/check` *(owner)*, `POST /api/v1/auth/weibo/*` *(owner, M2)*. Keepalive status exposes eligibility, expiration and timestamps. Refresh credentials stay on the server.
 - **Channels & Onboarding**: `GET/POST /api/v1/channels`, `PATCH/DELETE /api/v1/channels/{uid}`, `POST /api/v1/channels/probe`, `GET /api/v1/channels/followings`, `POST /api/v1/channels/batch-import`, `POST /api/v1/channels/{uid}/refresh`.
 - **Radio & EPG**: `GET /api/v1/radio/schedule` *(returns immutable `ScheduleRevision`)*, `GET /api/v1/radio/epg?horizon=24h|72h|full`, `GET /api/v1/radio/playplan`, `POST /api/v1/radio/random`, `PATCH /api/v1/radio/category-override`.
 - **Live Room & Danmaku**: `GET /api/v1/live/status`, `GET /api/v1/live/playplan?room_id=...`, `GET /api/v1/live/emoticons?room_id=...`, `POST /api/v1/live/send`, `GET /api/v1/live/dashboard/{room_id}/*` *(M2)*.
@@ -84,7 +84,7 @@ A single composition root in `cmd/echocast` owns the lifecycle of: `store`, `cre
 | Read channels, radio schedule, EPG, live status, dynamics, songlists, brokered media/HLS/WS-FLV handles, `WS /api/v1/ws/events` (read topics) | **Deny (`401`)** | **Allow** | **Allow** |
 | Playback preferences (tab-local), viewing annotations, reading local recording replays | **Deny (`401`)** | **Allow** | **Allow** |
 | Account-scoped mutations (send Bilibili danmaku, modify channels/playlists/annotations, start/stop configured room recording) | **Deny (`401`)** | **Deny by default** *(opt-in `--lan-allow-control` + CSRF header)* | **Allow** *(with `Origin` + CSRF check)* |
-| **Host & Credential Owner Actions**: `/api/v1/fs/*`, `/api/v1/lifecycle/shutdown`, `/api/v1/auth/qr/*`, `/api/v1/auth/csrf`, `/api/v1/auth/logout`, `/api/v1/auth/weibo/*`, FFmpeg path config and installation, recorder output-root/webhook mutations, updater execution | **Deny (`403`)** | **ALWAYS Deny (`403` Loopback-Only)** | **Allow** *(loopback IP verified, ignoring untrusted `X-Forwarded-For`)* |
+| **Host & Credential Owner Actions**: `/api/v1/fs/*`, `/api/v1/lifecycle/shutdown`, `/api/v1/auth/qr/*`, `/api/v1/auth/csrf`, `/api/v1/auth/logout`, `/api/v1/auth/keepalive/check`, `/api/v1/auth/weibo/*`, FFmpeg path config and installation, recorder output-root/webhook mutations, updater execution | **Deny (`403`)** | **ALWAYS Deny (`403` Loopback-Only)** | **Allow** *(loopback IP verified, ignoring untrusted `X-Forwarded-For`)* |
 
 ### 2.2 Loopback CSRF / DNS-Rebinding & LAN Transport Security
 1. **Strict Host Validation (Both Listeners)**:

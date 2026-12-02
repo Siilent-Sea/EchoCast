@@ -211,14 +211,26 @@ func (d *Document[T]) Edit(edit func(*T) error) (T, error) {
 }
 
 type Credentials struct {
-	Weibo         map[string]string `json:"weibo_jars,omitempty"`
-	SchemaVersion int               `json:"schema_version"`
-	AccountGen    uint64            `json:"account_gen"`
-	Session       string            `json:"SESSDATA,omitempty"`
-	CSRF          string            `json:"bili_jct,omitempty"`
-	Buvid3        string            `json:"buvid3,omitempty"`
-	Buvid4        string            `json:"buvid4,omitempty"`
-	BNut          string            `json:"b_nut,omitempty"`
+	Weibo              map[string]string `json:"weibo_jars,omitempty"`
+	SchemaVersion      int               `json:"schema_version"`
+	AccountGen         uint64            `json:"account_gen"`
+	Session            string            `json:"SESSDATA,omitempty"`
+	CSRF               string            `json:"bili_jct,omitempty"`
+	WebCookies         map[string]string `json:"bili_web_cookies,omitempty"`
+	RefreshToken       string            `json:"refresh_token,omitempty"`
+	LastRefreshCheckAt *time.Time        `json:"last_refresh_check_at,omitempty"`
+	LastRefreshedAt    *time.Time        `json:"last_refreshed_at,omitempty"`
+	SessionExpired     bool              `json:"session_expired,omitempty"`
+	Buvid3             string            `json:"buvid3,omitempty"`
+	Buvid4             string            `json:"buvid4,omitempty"`
+	BNut               string            `json:"b_nut,omitempty"`
+}
+
+func (c *Credentials) ClearBilibiliSession() {
+	c.Session, c.CSRF, c.RefreshToken = "", "", ""
+	c.WebCookies = nil
+	c.LastRefreshCheckAt, c.LastRefreshedAt = nil, nil
+	c.SessionExpired = false
 }
 
 // Credentials backups intentionally recover as a guest at the newest
@@ -229,7 +241,7 @@ func OpenCredentials(path string) (*Document[Credentials], error) {
 		return nil, err
 	}
 	doc.backup = func(_, next Credentials) Credentials {
-		next.Session, next.CSRF = "", ""
+		next.ClearBilibiliSession()
 		next.Weibo = nil
 		return next
 	}

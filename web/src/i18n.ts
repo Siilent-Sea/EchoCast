@@ -1,4 +1,14 @@
 const hans = {
+  biliAccount:'B 站账号',
+  manageAccount:'管理账号',
+  keepaliveEnabled:'自动保活已启用',
+  keepaliveLegacy:'重新扫码登录后即可启用自动保活。',
+  sessionExpired:'B 站登录已过期，请重新扫码。',
+  keepaliveCheck:'立即检查保活',
+  keepaliveChecking:'正在检查保活…',
+  keepaliveCheckFailed:'暂时无法检查保活，请稍后重试。',
+  keepaliveLastCheck:'上次检查',
+  keepaliveLastRefresh:'上次续期',
   installTools:'一键安装 FFmpeg / FFprobe',
   installRepair:'重新安装 FFmpeg / FFprobe',
   installRetry:'重试安装',
@@ -52,6 +62,16 @@ const hans = {
 } as const
 
 const hant: Record<keyof typeof hans,string> = {
+  biliAccount:'B 站帳號',
+  manageAccount:'管理帳號',
+  keepaliveEnabled:'自動保活已啟用',
+  keepaliveLegacy:'重新掃碼登入後即可啟用自動保活。',
+  sessionExpired:'B 站登入已過期，請重新掃碼。',
+  keepaliveCheck:'立即檢查保活',
+  keepaliveChecking:'正在檢查保活…',
+  keepaliveCheckFailed:'暫時無法檢查保活，請稍後重試。',
+  keepaliveLastCheck:'上次檢查',
+  keepaliveLastRefresh:'上次續期',
   installTools:'一鍵安裝 FFmpeg / FFprobe',
   installRepair:'重新安裝 FFmpeg / FFprobe',
   installRetry:'重試安裝',

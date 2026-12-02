@@ -8,13 +8,14 @@ import {timestamp,type Annotation,type Capabilities,type Channel,type MediaRef,t
 import type {Key,Locale,T} from './i18n'
 
 import {MediaTools} from './MediaTools'
+import {AccountKeepalive} from './Onboarding'
 
 export const views=['radio','live','epg','playlist','wall','dashboard','recorder','social','insights','settings','about'] as const
 export const shortcutActions=['play','mute','volumeUp','volumeDown','seekBack','seekForward','theater','fullscreen','random','radio','live'] as const
 export const projectURL='https://github.com/Siilent-Sea/EchoCast'
 export type Edit=(patch:Partial<Config>)=>Promise<void>
-export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onBrowse,onUpdate,onStop,stale,appearance,onToolsInstalled}:{
- value:Config;channels:Channel[];auth:Status;capability?:Capabilities;t:T;edit:Edit;reload:()=>Promise<void>;onAdd:()=>void;
+export function Settings({value,channels,auth,capability,t,locale,edit,reload,onAdd,onAccount,onBrowse,onUpdate,onStop,stale,appearance,onToolsInstalled}:{
+ value:Config;channels:Channel[];auth:Status;capability?:Capabilities;t:T;locale:Locale;edit:Edit;reload:()=>Promise<void>;onAdd:()=>void;onAccount:()=>void;
  onBrowse:()=>void;onUpdate:()=>void;onStop:()=>void;stale:boolean;appearance:ReactNode;onToolsInstalled:()=>void
 }){
  const [message,setMessage]=useState('')
@@ -80,6 +81,10 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
     {channels.map(c=><button className="channel-card" key={c.uid} onClick={()=>setChannel(c)}><Avatar name={c.alias} url={c.face}/><span><strong>{c.alias}</strong><small>UID {c.uid}</small></span><i className="channel-dot" style={{backgroundColor:c.accent}}/></button>)}
     {!channels.length&&<p className="subtle">{t('onboarding')}</p>}
    </section>
+   {auth.owner&&<section className="surface">
+    <div className="section-title"><h2>{t('biliAccount')}</h2><button onClick={onAccount}>{t('manageAccount')}</button></div>
+    <AccountKeepalive status={auth} locale={locale} t={t}/>
+   </section>}
    <section className="surface"><h2><Shield size={19}/>{t('tools')}</h2><MediaTools t={t} owner={auth.owner} capability={capability} onInstalled={onToolsInstalled}/>
     {auth.owner&&<><form className="fields" onSubmit={e=>{e.preventDefault();update({ffmpeg_path:ffmpeg,ffprobe_path:ffprobe})}}>
      <label>{t('ffmpegPath')}<input value={ffmpeg} onChange={e=>setFFmpeg(e.target.value)}/></label>

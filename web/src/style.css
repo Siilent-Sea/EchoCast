@@ -260,6 +260,8 @@ dialog::backdrop { background: #080d16b6; }
 .modal-content pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; background: var(--subtle-fill); padding: .75rem; }
 .qr-body { display: grid; align-items:center; justify-items: center; gap: .92rem; }
 .qr-body img { width: 240px; max-width: 100%; border-radius: 11px; }
+.account-keepalive { display: grid; gap: .25rem; }
+.account-keepalive small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .release-list { display: grid; gap: .65rem; max-height: 45vh; overflow: auto; }
 .release-list p { white-space: pre-line; overflow-wrap: anywhere; }
 @media (max-width: 980px) {
