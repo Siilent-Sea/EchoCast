@@ -1,0 +1,40 @@
+# Go build & test outputs
+dist/
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.dmg
+*.app
+*.test
+*.out
+coverage.*
+
+# Node / Frontend
+node_modules/
+web/dist/
+.vite/
+*.tsbuildinfo
+
+# OS files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# IDE & Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local runtime state & credentials
+data/
+*.local
+sessdata*
+.env*
+*.log
