@@ -20,22 +20,13 @@ import (
 
 	"echocast/internal/bili"
 	"echocast/internal/media"
+	"echocast/internal/recorder"
 	"echocast/internal/segments"
 	"echocast/internal/store"
 )
 
-type localFile struct {
-	Ref         segments.MediaRef `json:"media_ref"`
-	Root        string            `json:"root_id"`
-	Relative    string            `json:"relative"`
-	Size        int64             `json:"size"`
-	Modified    int64             `json:"modified"`
-	Fingerprint string            `json:"fingerprint"`
-}
-type localIndex struct {
-	Schema int                  `json:"schema_version"`
-	Files  map[string]localFile `json:"files"`
-}
+type localFile = recorder.LocalFile
+type localIndex = recorder.Index
 
 func (s *Server) root(id string) (store.RootGrant, bool) {
 	for _, g := range s.settings.Read().Roots {

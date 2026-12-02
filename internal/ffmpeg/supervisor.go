@@ -32,7 +32,10 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type Result struct{ Stdout, Stderr string }
+type Result struct {
+	Stdout, Stderr string
+	Finalization   string
+}
 type Supervisor struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -55,10 +58,10 @@ func (s *Supervisor) Close() {
 	s.wait.Wait()
 }
 func (s *Supervisor) RunCancellable(ctx context.Context, path string, args []string, input io.Reader, onStdout, onStderr func([]byte)) (Result, error) {
-	return s.run(ctx, path, append([]string{"-nostdin"}, args...), input, false, onStdout, onStderr)
+	return s.run(ctx, path, append([]string{"-nostdin"}, args...), input, nil, false, onStdout, onStderr)
 }
 func (s *Supervisor) RunProbe(ctx context.Context, path string, args []string, input io.Reader) (Result, error) {
-	return s.run(ctx, path, args, input, false, nil, nil)
+	return s.run(ctx, path, args, input, nil, false, nil, nil)
 }
 func (s *Supervisor) Recording() bool {
 	s.mu.Lock()
@@ -71,9 +74,17 @@ func (s *Supervisor) Recording() bool {
 	return false
 }
 func (s *Supervisor) RunInteractiveRecorder(ctx context.Context, path string, args []string) (Result, error) {
-	return s.run(ctx, path, args, nil, true, nil, nil)
+	return s.run(ctx, path, args, nil, nil, true, nil, nil)
 }
-func (s *Supervisor) run(ctx context.Context, path string, args []string, input io.Reader, interactive bool, onStdout, onStderr func([]byte)) (Result, error) {
+
+// Capture writes the muxed output to a file opened by the rooted caller.
+func (s *Supervisor) Capture(ctx context.Context, path string, args []string, output io.Writer) (Result, error) {
+	return s.run(ctx, path, args, nil, output, true, nil, nil)
+}
+func (s *Supervisor) Output(ctx context.Context, path string, args []string, input io.Reader, output io.Writer) (Result, error) {
+	return s.run(ctx, path, append([]string{"-nostdin"}, args...), input, output, false, nil, nil)
+}
+func (s *Supervisor) run(ctx context.Context, path string, args []string, input io.Reader, output io.Writer, interactive bool, onStdout, onStderr func([]byte)) (Result, error) {
 	if path == "" {
 		return Result{}, errors.New("media tool unavailable")
 	}
@@ -81,6 +92,9 @@ func (s *Supervisor) run(ctx context.Context, path string, args []string, input 
 	cmd.WaitDelay = 2 * time.Second
 	stdout, stderr := &tail{callback: onStdout}, &tail{callback: onStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if output != nil {
+		cmd.Stdout = output
+	}
 	cmd.Stdin = input
 	var stdin io.WriteCloser
 	var err error
@@ -117,30 +131,34 @@ func (s *Supervisor) run(ctx context.Context, path string, args []string, input 
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	finalization := "natural"
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		err = terminate(group, stdin, done)
+		finalization, err = terminate(group, stdin, done)
 	case <-s.ctx.Done():
-		err = terminate(group, stdin, done)
+		finalization, err = terminate(group, stdin, done)
 	}
-	return Result{Stdout: string(stdout.data), Stderr: string(stderr.data)}, err
+	return Result{Stdout: string(stdout.data), Stderr: string(stderr.data), Finalization: finalization}, err
 }
-func terminate(group *processGroup, stdin io.WriteCloser, done <-chan error) error {
+func terminate(group *processGroup, stdin io.WriteCloser, done <-chan error) (string, error) {
 	if stdin != nil {
-		io.WriteString(stdin, "q\n")
+		_, writeErr := io.WriteString(stdin, "q\n")
 		stdin.Close()
 		if err, ok := waitFor(done, 5*time.Second); ok {
-			return err
+			if writeErr == nil && err == nil {
+				return "graceful_q", nil
+			}
+			return "interrupted", err
 		}
 		group.term()
 		if err, ok := waitFor(done, 2*time.Second); ok {
-			return err
+			return "signal_term", err
 		}
 	}
 	group.kill()
 	<-done
-	return context.Canceled
+	return "signal_kill", context.Canceled
 }
 func waitFor(done <-chan error, d time.Duration) (error, bool) {
 	timer := time.NewTimer(d)

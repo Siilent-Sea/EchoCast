@@ -1,10 +1,10 @@
 # EchoCast · 回声电台
 
-EchoCast 是本地优先的 B 站录播电台和直播工作台。添加自己的创作者后，录播电台按固定时间轴播放，节目单可预览未来 24 小时、72 小时或完整轮播周期。直播间、弹幕和录播共用浏览器标签页内的播放器控制。应用初次运行时没有频道、账号或节目目录。
+EchoCast 是本地优先的 B 站录播电台与直播工作台。M2 加入歌单、多画面、弹幕台、录制、导出、动态和观看档案。添加自己的创作者后，录播电台按固定时间轴播放，节目单可预览未来 24 小时、72 小时或完整轮播周期。直播间、弹幕和录播共用浏览器标签页内的播放器控制。应用初次运行时没有频道、账号或节目目录。
 
 ## 构建与运行
 
-需要 Go 1.26+、Node.js 26 和 pnpm 10。发行二进制内嵌 React 19、TypeScript 和 Tailwind 工作台。FFmpeg 与 FFprobe 在运行时独立检测，静音分析使用 FFmpeg。B 站录播、直播和弹幕通过网络访问平台。
+需要 Go 1.26+、Node.js 26 和 pnpm 10。发行二进制内嵌 React 19、TypeScript 和 Tailwind 工作台。FFmpeg 与 FFprobe 在运行时独立检测。录制、封面和片段导出需要 FFmpeg，片段发布前使用 FFprobe 校验音视频轨道。B 站录播、直播和弹幕通过网络访问平台。
 
 在仓库根目录执行以下命令。Go 服务和网页需要使用同一个构建时间。
 
@@ -13,7 +13,7 @@ export ECHOCAST_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 (cd web && pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build)
 mkdir -p dist
 CGO_ENABLED=0 go build \
-  -ldflags "-X echocast/internal/buildinfo.Version=0.1.0 -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME" \
+  -ldflags "-X echocast/internal/buildinfo.Version=0.2.0 -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME" \
   -o dist/echocast ./cmd/echocast
 ./dist/echocast
 ```
@@ -31,7 +31,7 @@ CGO_ENABLED=0 go build \
 | `--stop` | 使用同一资料目录的实例身份和控制令牌结束服务 |
 | `--allowed-hosts 主机名列表` | 增加局域网访问所用的 Host，逗号分隔 |
 | `--lan-token 密钥` | 指定局域网配对密钥，默认随机生成 |
-| `--lan-allow-control` | 允许已配对成员修改频道、标注和发送弹幕 |
+| `--lan-allow-control` | 允许已配对成员修改频道、歌单与标注、发送弹幕，以及控制已配置的录制 |
 | `--lan-no-auth` | 明确允许免配对访问，终端及界面都会显示状态 |
 | `--tls-cert PEM --tls-key PEM` | 使用指定证书提供 HTTPS |
 | `--trusted-proxy` | 由反向代理提供 HTTPS，代理须保留公网 Host 并明确列入 `--allowed-hosts`，转发 WebSocket Upgrade |
@@ -45,6 +45,17 @@ CGO_ENABLED=0 go build \
 - 直播可按浏览器选择 WS-FLV 或 HLS，带独立弹幕、表情和快捷短语。重复发送由当前标签管理，后台强制最短一秒间隔。
 - 设置中可授权具体的本地媒体文件夹，浏览并分析其中的音频或视频。关于页显示实际轮播周期、工具能力、构建时间、发布检查和本地诊断。
 
+## M2 工作台
+
+- **歌单**可导入视频、系列、合集与收藏夹。收藏夹在播放时才解析分 P。歌单支持收藏、批量改标签或移动、按筛选播放、记忆进度，以及带 LRCLIB 时间轴的音乐模式。
+- **多画面**最多放置九路直播，可重排、缩放、聚焦或独听。隐藏画面会释放播放器资源。双流同步只在画面相关性足够时给出估计，并可调整领先流或手动微调。
+- **弹幕台**提供实时弹幕、醒目留言、点歌队列、付费礼物统计和观众名册。点歌队列管理顺序与状态。
+- **录制台**使用已授权的输出目录，可配自动录制、切段、空间预留、文件名模板和 Webhook。浏览器断开后录制继续。关闭服务会请求 FFmpeg 收尾，再写入清单。录制文件可按关键帧跳转，随视频显示 XML 弹幕。Safari 可使用 FFmpeg 转封装成分片 MP4。
+- **片段与封面导出**从录播的章节和当前时间进入。片段可选择关键帧对齐或精确重编码。16:9 与 3:4 封面只在确认后写入授权目录。
+- **动态与观看档案**按当前创作者显示 B 站及可选微博动态、开播日历和每日粉丝采样。个人观看档案由本机所有者使用当前 B 站账号查询，显示已扫描范围。外部查询失败会在对应页面显示状态。
+
+在设置中授权包含读取、浏览及输出权限的目录，再到录制台选择目录。启用 `keep_alive_for_auto_record` 时，已启用的自动录制监视可以在无浏览器标签时继续运行。
+
 ## 存储与媒体边界
 
 默认资料目录为 macOS 的 `~/Library/Application Support/EchoCast`、Windows 的 `%LOCALAPPDATA%\EchoCast`、Linux 的 `$XDG_DATA_HOME/echocast`（默认 `~/.local/share/echocast`）。
@@ -53,7 +64,9 @@ CGO_ENABLED=0 go build \
 | --- | --- |
 | `.lock` / `instance.json` | 资料目录排他锁、当前实例身份和控制凭据 |
 | `config.json` / `credentials.json` | 版本化配置、账号代数与 B 站设备凭据 |
-| `store/annotations/` / `store/recordings_index.json` | 持久化章节、已应用决定和本地媒体身份 |
+| `store/annotations/` / `store/recordings_index.json` | 持久化章节、已应用决定、本地媒体身份与录制分段清单 |
+| `store/playlists.json` / `store/song_tags_override.json` | 可编辑歌单、收藏、自定义标签与标签覆盖 |
+| `store/follower_history/` / `store/rosters.json` | 每日粉丝采样与自定义团体名录 |
 | `cache/` | 可重建的节目、抓取进度、头像色板与分析观测 |
 | `logs/` / `feedback/` | 轮转日志以及经所有者预览确认的本地报告 |
 
@@ -72,9 +85,12 @@ go vet ./...
 go test -race -count=1 ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+(cd web && node --test tests/m2.test.mjs)
 python3 scripts/smoke_m1.py
+CGO_ENABLED=0 go build -tags m2smoke -o .smoke-build/echocast ./cmd/echocast
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/smoke_m2.py .smoke-build/echocast
 ```
 
-Go 单元测试可在缺少嵌入式网页时使用 `go test ./internal/...`。冒烟检查使用临时端口与合成音视频，并在退出时清理测试资料目录。
+Go 单元测试可在缺少嵌入式网页时使用 `go test ./internal/...`。冒烟检查使用临时端口与合成音视频，并在退出时清理测试资料目录。M2 的 `m2smoke` 构建标签只用于接入本机合成上游，发行构建使用上节的构建命令。
 
 MIT 许可见 [LICENSE](./LICENSE)。

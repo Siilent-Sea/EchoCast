@@ -1,5 +1,6 @@
 export interface Channel {
   uid: string; room_id: string; name: string; alias: string; face: string
+  weibo_uid?:string
   accent: string; dark_accent: string; light_accent: string; source: string
   sources: {id:string;kind:string;name:string}[] | null
 }
@@ -12,7 +13,7 @@ export interface Settings {
   order:string; default_muted:boolean; skip_silence:boolean; auto_update:boolean
   shortcuts:Record<string,string>
 }
-export type View='radio'|'live'|'epg'|'settings'|'about'
+export type View='radio'|'live'|'epg'|'settings'|'about'|'playlist'|'wall'|'dashboard'|'recorder'|'social'|'insights'
 export interface Status {
   owner:boolean; can_control:boolean; csrf:string; logged_in:boolean; insecure_lan:boolean; has_bili_csrf:boolean
   account_gen:number; main_cooldown_sec:number; live_cooldown_sec:number; uid?:string; name?:string; face?:string; vip?:number
@@ -23,7 +24,7 @@ export type Program=Part&{start_at:number}
 export interface Revision {revision_id:string;parts:Part[];activation_epoch:number;total_cycle_sec:number}
 export interface Plan {plan_id:string;generation:number;container:string;transport:string;seek_model:string;media_handle:string;fallbacks:Plan[];degraded:boolean;quality:number}
 export interface Room {room_id:string;title:string;live_status:number;area_name:string;online:number;watched?:number;popularity?:number}
-export interface ChatEvent {type:string;uid?:string;name?:string;text?:string;image?:string;medal?:string;count?:number}
+export interface ChatEvent {type:string;uid?:string;name?:string;text?:string;image?:string;medal?:string;count?:number;guard?:number;timestamp?:number;id?:string;action?:number;color?:number}
 export interface Emoji {emoticon_unique:string;emoji:string;url:string;perm:number}
 export type MediaRef={kind:'bilibili';uid:string;bvid:string;cid:string}|{kind:'local_recording';recording_id:string;fragment_id:string;media_revision:string}
 export interface Candidate {candidate_id:string;start_ms:number;end_ms:number;track:'chapter'|'overlay';kind:string;title:string;source:string;confidence:number;evidence:string[]}

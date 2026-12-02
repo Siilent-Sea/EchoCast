@@ -7,7 +7,7 @@ import {Avatar,Modal,Empty,errorText} from './ui'
 import {timestamp,type Annotation,type Capabilities,type Channel,type MediaRef,type Plan,type Profile,type Revision,type Root,type Settings as Config,type Status,type View} from './types'
 import type {Key,Locale,T} from './i18n'
 
-export const views=['radio','live','epg','settings','about'] as const
+export const views=['radio','live','epg','playlist','wall','dashboard','recorder','social','insights','settings','about'] as const
 export const shortcutActions=['play','mute','volumeUp','volumeDown','seekBack','seekForward','theater','fullscreen','random','radio','live'] as const
 export const projectURL='https://github.com/Siilent-Sea/EchoCast'
 export type Edit=(patch:Partial<Config>)=>Promise<void>
@@ -19,6 +19,7 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
  const [ffmpeg,setFFmpeg]=useState(value.ffmpeg_path)
  const [ffprobe,setFFprobe]=useState(value.ffprobe_path)
  const [newRoot,setNewRoot]=useState('')
+ const [outputGrant,setOutputGrant]=useState(false)
  const [listen,setListen]=useState<string>()
  const [draft,setDraft]=useState(value.shortcuts)
  const [channel,setChannel]=useState<Channel>()
@@ -78,14 +79,14 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
      <button disabled={busy}>{t('save')}</button>
     </form>
     <h3>{t('roots')}</h3>
-    {roots.map(r=><div key={r.id} className="path-row"><span>{r.path}</span><button disabled={busy} onClick={()=>update({roots:roots.filter(x=>x.id!==r.id)})}>{t('remove')}</button></div>)}
+    {roots.map(r=><div key={r.id} className="path-row"><span>{r.path}</span><label><input type="checkbox" disabled={busy} checked={r.permissions.includes('create-output')} onChange={e=>update({roots:roots.map(g=>g.id===r.id?{...g,permissions:e.target.checked?[...g.permissions,'create-output']:g.permissions.filter(p=>p!=='create-output')}:g)})}/> {t('outputGrant')}</label><button disabled={busy} onClick={()=>update({roots:roots.filter(x=>x.id!==r.id)})}>{t('remove')}</button></div>)}
     <form className="button-row" onSubmit={e=>{
      e.preventDefault()
      setBusy(true);setMessage('')
-     void edit({roots:[...roots,{id:'',path:newRoot,permissions:['list','read-media']}]}).then(()=>setNewRoot('')).catch(report).finally(()=>setBusy(false))
+     void edit({roots:[...roots,{id:'',path:newRoot,permissions:outputGrant?['list','read-media','create-output']:['list','read-media']}]}).then(()=>setNewRoot('')).catch(report).finally(()=>setBusy(false))
     }}>
      <input required aria-label={t('rootPath')} placeholder={t('rootPath')} value={newRoot} onChange={e=>setNewRoot(e.target.value)}/>
-     <button disabled={busy}>{t('addRoot')}</button>
+     <label><input type="checkbox" checked={outputGrant} onChange={e=>setOutputGrant(e.target.checked)}/> {t('outputGrant')}</label><button disabled={busy}>{t('addRoot')}</button>
     </form>
     <button disabled={!roots.length} onClick={onBrowse}><FolderOpen size={17}/>{t('browse')}</button></>}
    </section>

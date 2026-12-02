@@ -415,3 +415,34 @@ func (c *Client) Send(ctx context.Context, room, message, emoji string) error {
 	_, err := c.request(ctx, Live, "/msg/send", nil, q, false, false, false, a)
 	return err
 }
+
+// ExportTracks resolves the selected AVC representation and an independent AAC track.
+func (c *Client) ExportTracks(ctx context.Context, b *media.Broker, part radio.Part, qn int) (string, string, error) {
+	data, a, _, err := c.vod(ctx, part, qn, true)
+	if err != nil {
+		return "", "", err
+	}
+	var video track
+	for _, v := range data.Dash.Video {
+		if v.ID <= qn && (v.CodecID == 7 || strings.HasPrefix(v.Codec, "avc")) && v.address() != "" && v.Bandwidth > video.Bandwidth {
+			video = v
+		}
+	}
+	audio := compatibleAudio(data.Dash.Audio)
+	if video.address() == "" || len(audio) == 0 {
+		return "", "", errors.New("export requires compatible video and audio")
+	}
+	mint := func(t track, mime string) (string, error) {
+		r, err := resource(t.address(), media.Media, "https://www.bilibili.com/", mime, a.AccountGen)
+		if err != nil {
+			return "", err
+		}
+		return b.Mint(r)
+	}
+	vh, err := mint(video, "video/mp4")
+	if err != nil {
+		return "", "", err
+	}
+	ah, err := mint(audio[0], "audio/mp4")
+	return vh, ah, err
+}

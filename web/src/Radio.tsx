@@ -2,14 +2,17 @@ import {useEffect,useMemo,useRef,useState,type RefObject} from 'react'
 import {AudioLines, BookOpen, ChevronLeft, ChevronRight, Clock3, ListMusic, PanelRight, RefreshCw, Shuffle} from 'lucide-react'
 import {api,query} from './api'
 import {Annotations} from './Annotations'
+import {Exports} from './Exports'
 import {mse} from './media'
+import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
-import {partId,timestamp,type Annotation,type MediaRef,type Part,type Plan,type Revision} from './types'
+import {partId,timestamp,type Annotation,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
 import type {Key,T} from './i18n'
 
 export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
 type ClockMode='followClock'|'manualOffset'|'paused'
+export type RadioResume={part:Part;revision:Revision;offset:number;mode:ClockMode;paused:boolean}
 type Item={part:Part;offset:number;serial:number}
 export const clock=(revision:Revision,now=Date.now()/1000):[Part,number]|undefined=>{
  if(!revision.total_cycle_sec)return
@@ -20,23 +23,17 @@ export const clock=(revision:Revision,now=Date.now()/1000):[Part,number]|undefin
  }
 }
 export function nextItem(parts:Part[],item:Part,loop:Loop,auto:boolean):Part|undefined{
- const index=parts.findIndex(p=>partId(p)===partId(item))
  if(loop==='single')return item
- if(!auto)return
- if(loop==='random'){
-  if(parts.length<2)return parts[0]
-  return parts.filter(p=>partId(p)!==partId(item))[Math.floor(Math.random()*(index>=0?parts.length-1:parts.length))]
- }
- if(index<parts.length-1)return parts[index+1]
- if(loop==='list')return parts[0]
+ const index=parts.findIndex(p=>partId(p)===partId(item))
+ return parts[playbackNext(parts.length,index,loop,auto)]
 }
 interface Props{
  t:T; uids:string[]; revision?:Revision; jump?:RadioEdit; clearJump:()=>void
  theater:boolean; onTheater:()=>void; controls:RefObject<Controls|null>; mark:RefObject<(()=>void)|null>
- onPin:(id:string)=>void; resync:RefObject<(()=>void)|null>; random:RefObject<(()=>void)|null>
+ resume:RefObject<Map<string,RadioResume>>; onPin:(id:string)=>void; resync:RefObject<(()=>void)|null>; random:RefObject<(()=>void)|null>
  left:boolean; right:boolean; setLeft:(v:boolean)=>void; setRight:(v:boolean)=>void
  annotationOpen:boolean; setAnnotation:(v:boolean)=>void; defaultMuted:boolean; canEdit:boolean
- ffmpeg:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:()=>void; configRevision:number; onSettings:()=>void
+ ffmpeg:boolean; roots:Root[]; exportAvailable:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:()=>void; configRevision:number; onSettings:()=>void
 }
 export function Radio(p:Props){
  const {t,revision,controls}=p
@@ -44,6 +41,8 @@ export function Radio(p:Props){
  const [pinned,setPinned]=useState<Revision>()
  const [mode,setMode]=useState<ClockMode>('followClock')
  const held=useRef<Exclude<ClockMode,'paused'>>('followClock')
+ const resumeKey=p.uids.join(',')
+ const hold=useRef(false)
  const serial=useRef(0)
  const [auto,setAuto]=useState(()=>stored('auto-advance',true))
  const [loop,setLoop]=useState<Loop>(()=>stored('loop','list'))
@@ -56,17 +55,26 @@ export function Radio(p:Props){
  const [songStarts,setSongStarts]=useState<Record<string,number>>({})
  const [override,setOverride]=useState<{part:Part;label:string}>()
  const [loadingOverride,setLoadingOverride]=useState(false)
+ const [exportMode,setExportMode]=useState<'clips'|'cover'>()
  const [annotation,setAnnotation]=useState<{key:string;value:Annotation}>()
  const video=useRef<HTMLVideoElement>(null)
  const requested=useRef('')
- const setClockMode=(v:ClockMode)=>{if(v!=='paused')held.current=v;setMode(v)}
+ const setClockMode=(v:ClockMode)=>{
+  if(v!=='paused')held.current=v
+  setMode(v)
+  const bookmark=p.resume.current.get(resumeKey)
+  if(bookmark){bookmark.mode=v;bookmark.paused=v==='paused'}
+ }
  const onPlay=(part:Part,offset:number,nextRevision:Revision,nextMode?:ClockMode)=>{
   setPinned(nextRevision);p.onPin(nextRevision.revision_id)
+  p.resume.current.set(resumeKey,{part,revision:nextRevision,offset,mode:nextMode||mode,paused:hold.current})
+  if(p.resume.current.size>24)p.resume.current.delete(p.resume.current.keys().next().value!)
   setItem({part,offset,serial:++serial.current})
   if(nextMode)setClockMode(nextMode)
  }
  const align=()=>{
   if(!revision)return
+  hold.current=false
   const target=clock(revision)
   if(target)onPlay(...target,revision,'followClock')
  }
@@ -80,7 +88,12 @@ export function Radio(p:Props){
    onPlay(p.jump.part,0,p.jump.revision,'manualOffset');p.clearJump();return
   }
   if(!item&&requested.current!==revision.revision_id){
-   requested.current=revision.revision_id;align()
+   requested.current=revision.revision_id
+   const resume=p.resume.current.get(resumeKey)
+   if(resume&&resume.mode!=='followClock'&&revision.parts.some(part=>partId(part)===partId(resume.part))){
+    hold.current=resume.paused
+    onPlay(resume.part,resume.offset,revision,resume.mode)
+   }else align()
   }
  },[revision,item,p.jump,signature])
  useEffect(()=>{
@@ -173,6 +186,8 @@ export function Radio(p:Props){
   video.current?.pause()
  }
  const timeChanged=(sec:number)=>{
+  const bookmark=p.resume.current.get(resumeKey)
+  if(bookmark&&part&&partId(bookmark.part)===partId(part))bookmark.offset=sec
   const v=video.current
   if(!v||v.paused||v.seeking)return
   const pos=Math.round(sec*1000)
@@ -230,12 +245,13 @@ export function Radio(p:Props){
      }}:undefined}
      progressive={(signal,qn)=>source(signal,qn,0)}
      offline={songs&&marks&&!songIntervals.length?t('noSongs'):undefined}
-     onTime={timeChanged} onEnded={advance} onScrub={()=>setClockMode('manualOffset')} onPause={value=>setClockMode(value?'paused':held.current)}
-     auto={auto} setAuto={value=>{setAuto(value);save('auto-advance',value)}} loop={loop} setLoop={value=>{setLoop(value);save('loop',value)}}/>
+     onTime={timeChanged} onEnded={advance} onScrub={()=>setClockMode('manualOffset')} onPause={value=>{if(!value)hold.current=false;setClockMode(value?'paused':held.current)}}
+     startPaused={hold.current} auto={auto} setAuto={value=>{setAuto(value);save('auto-advance',value)}} loop={loop} setLoop={value=>{setLoop(value);save('loop',value)}}/>
     <div className="stage-actions button-row">
      <button onClick={()=>void random()}><Shuffle size={17}/>{t('random')}</button>
      <button onClick={()=>p.setAnnotation(!p.annotationOpen)} aria-expanded={p.annotationOpen}><BookOpen size={17}/>{t('annotations')}</button>
      <button aria-pressed={p.skip} disabled={!p.canEdit} onClick={()=>p.onSkip(!p.skip)}>{t('silence')}</button>
+     {p.exportAvailable&&<><button disabled={!chapters.length} onClick={()=>setExportMode('clips')}>{t('clipExport')}</button><button onClick={()=>setExportMode('cover')}>{t('coverExport')}</button></>}
      <button aria-pressed={songs} onClick={changeSongs}>{t('songs')}</button>
      {p.theater&&!p.left&&<button onClick={()=>p.setLeft(true)}>{t('chapters')}</button>}
      {!p.right&&<button onClick={()=>p.setRight(true)}><PanelRight size={17}/>{t('upcoming')}</button>}
@@ -259,6 +275,8 @@ export function Radio(p:Props){
      {p.canEdit&&<button className="quiet" onClick={()=>setOverride({part:c,label:c.category})}>{t('categoryOverride')}</button>}</td><td className="time-code">{timestamp(c.duration_sec)}</td><td><button onClick={()=>revision&&onPlay(c,0,revision,'manualOffset')}>{t('play')}</button></td></tr>)}</tbody></table></div>
    {catalog.length>20&&<div className="button-row"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>{t('previous')}</button><span>{page} / {Math.ceil(catalog.length/20)}</span><button disabled={page*20>=catalog.length} onClick={()=>setPage(n=>n+1)}>{t('next')}</button></div>}
   </section>:null}
+  {exportMode&&part&&<Exports t={t} roots={p.roots} refMedia={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} chapters={chapters}
+   time={Math.round((video.current?.currentTime||0)*1000)} initial={exportMode} onClose={()=>setExportMode(undefined)}/>}
   {override&&<Modal title={t('categoryOverride')} t={t} onClose={()=>setOverride(undefined)}>
    <p>{override.part.title}</p>
    <form className="fields" onSubmit={e=>{

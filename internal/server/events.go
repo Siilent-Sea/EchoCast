@@ -10,6 +10,7 @@ import (
 
 	"echocast/internal/danmaku"
 	"echocast/internal/radio"
+	"echocast/internal/segments"
 	"github.com/gorilla/websocket"
 )
 
@@ -22,6 +23,7 @@ type eventClient struct {
 	conn   *websocket.Conn
 	queue  chan message
 	topics map[string]bool
+	owner  bool
 }
 type events struct {
 	server  *Server
@@ -50,7 +52,7 @@ func (e *events) arm(delay time.Duration) {
 	e.timer = time.AfterFunc(delay, func() {
 		e.mu.Lock()
 		valid := !e.closed && len(e.clients) == 0 && e.epoch == epoch
-		if valid && e.server.ff.Recording() {
+		if valid && (e.server.ff.Recording() || e.server.recorder != nil && e.server.recorder.Hold()) {
 			e.arm(15 * time.Second)
 			valid = false
 		}
@@ -76,6 +78,9 @@ func (e *events) publish(topic string, data any) {
 	defer e.mu.Unlock()
 	for c := range e.clients {
 		if c.topics[topic] {
+			if job, ok := data.(segments.Job); ok && job.Ref.Kind == "local_recording" && !c.owner {
+				continue
+			}
 			e.deliver(c, message{Topic: topic, Data: data})
 		}
 	}
@@ -97,7 +102,7 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	c := &eventClient{conn: conn, queue: make(chan message, 128), topics: map[string]bool{}}
+	c := &eventClient{conn: conn, queue: make(chan message, 128), topics: map[string]bool{}, owner: owner(r)}
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -144,6 +149,7 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 		active *atomic.Bool
 	}
 	subs := map[string]subscription{}
+	released := make(chan *atomic.Bool, 18)
 	detach := func(topic string) {
 		sub := subs[topic]
 		sub.active.Store(false)
@@ -172,14 +178,35 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
 				return
 			}
+		case dead := <-released:
+			for topic, sub := range subs {
+				if dead == sub.active {
+					detach(topic)
+					break
+				}
+			}
 		case topics := <-requests:
+			permitted := map[string]bool{}
+			for _, topic := range topics[:min(len(topics), 18)] {
+				permitted[topic] = true
+			}
+			for topic := range subs {
+				if !permitted[topic] {
+					detach(topic)
+				}
+			}
 			allowed := map[string]bool{}
-			for _, topic := range topics[:min(len(topics), 10)] {
+			for _, topic := range topics[:min(len(topics), 18)] {
 				if topic == "jobs" || topic == "live_status" || topic == "catalog" || topic == "recorder" || topic == "account" {
 					allowed[topic] = true
 					continue
 				}
 				room, ok := strings.CutPrefix(topic, "danmaku:")
+				overlay := false
+				if !ok {
+					room, ok = strings.CutPrefix(topic, "overlay:")
+					overlay = ok
+				}
 				statusOnly := !ok
 				if statusOnly {
 					room, ok = strings.CutPrefix(topic, "room_status:")
@@ -191,12 +218,17 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 				if _, exists := subs[topic]; exists {
 					continue
 				}
-				if !e.server.configuredRoom(room) {
+				if !e.server.allowedRoom(room) {
 					e.deliver(c, message{Topic: topic, Data: map[string]string{"type": "room_not_configured"}})
 					continue
 				}
 				generation := e.server.Bili.Generation()
-				events, stop, err := e.server.dm.Subscribe(danmaku.Key{Room: room, Gen: generation}, false)
+				key := danmaku.Key{Room: room, Gen: generation}
+				subscribe := func() (<-chan danmaku.Event, func(), error) { return e.server.dm.Subscribe(key, false) }
+				if overlay {
+					subscribe = func() (<-chan danmaku.Event, func(), error) { return e.server.dm.Overlay(key) }
+				}
+				events, stop, err := subscribe()
 				if err != nil {
 					e.deliver(c, message{Topic: topic, Data: map[string]string{"type": "room_capacity"}})
 					continue
@@ -205,6 +237,12 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 				active.Store(true)
 				subs[topic] = subscription{stop, active}
 				go func(topic string) {
+					defer func() {
+						select {
+						case released <- active:
+						case <-ctx.Done():
+						}
+					}()
 					for event := range events {
 						if !active.Load() || generation != e.server.Bili.Generation() {
 							return
@@ -231,7 +269,7 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 			c.topics = allowed
 			e.mu.Unlock()
 		case m := <-c.queue:
-			if m.generation != nil && (e.server.Bili.Generation() != *m.generation || subs[m.Topic].active == nil) {
+			if m.generation != nil && (e.server.Bili.Generation() != *m.generation || subs[m.Topic].active == nil && !isCapacity(m.Data)) {
 				continue
 			}
 			if m.Topic == "account" {
@@ -244,4 +282,9 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func isCapacity(value any) bool {
+	e, ok := value.(danmaku.Event)
+	return ok && e.Type == "room_capacity"
 }

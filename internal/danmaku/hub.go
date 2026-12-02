@@ -21,12 +21,14 @@ import (
 var ErrCapacity = errors.New("six live chat rooms are already active")
 
 type Key struct {
-	Room string
-	Gen  uint64
+	Room  string
+	Gen   uint64
+	Guest bool
 }
 type subscriber struct {
 	ch       chan Event
 	priority bool
+	overlay  bool
 }
 type worker struct {
 	cancel  context.CancelFunc
@@ -35,18 +37,24 @@ type worker struct {
 	linger  *time.Timer
 }
 type Hub struct {
-	dialer websocket.Dialer
-	ctx    context.Context
-	client *bili.Client
-	mu     sync.Mutex
-	rooms  map[Key]*worker
-	wait   sync.WaitGroup
-	closed bool
-	Drops  atomic.Uint64
+	observe func(string, Event)
+	dialer  websocket.Dialer
+	dial    func(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)
+	ctx     context.Context
+	client  *bili.Client
+	mu      sync.Mutex
+	rooms   map[Key]*worker
+	wait    sync.WaitGroup
+	closed  bool
+	Drops   atomic.Uint64
 }
 
 func New(ctx context.Context, c *bili.Client) *Hub {
 	return &Hub{ctx: ctx, client: c, rooms: map[Key]*worker{}, dialer: websocket.Dialer{HandshakeTimeout: 8 * time.Second, NetDialContext: media.NewDialer()}}
+}
+func (h *Hub) Observe(fn func(string, Event)) { h.observe = fn }
+func (h *Hub) UseDialer(dial func(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)) {
+	h.dial = dial
 }
 func (h *Hub) stop(key Key, w *worker) {
 	delete(h.rooms, key)
@@ -63,7 +71,9 @@ func (h *Hub) Reset() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for key, w := range h.rooms {
-		h.stop(key, w)
+		if !key.Guest {
+			h.stop(key, w)
+		}
 	}
 }
 func (h *Hub) Close() {
@@ -76,9 +86,17 @@ func (h *Hub) Close() {
 	h.wait.Wait()
 }
 func (h *Hub) Subscribe(key Key, priority bool) (<-chan Event, func(), error) {
+	return h.subscribe(key, priority, false)
+}
+func (h *Hub) Overlay(key Key) (<-chan Event, func(), error) { return h.subscribe(key, false, true) }
+func (h *Hub) subscribe(key Key, priority, overlay bool) (<-chan Event, func(), error) {
+	if priority || h.client.Cred.Read().Session == "" {
+		key.Guest = true
+		key.Gen = 0
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || key.Gen != h.client.Generation() {
+	if h.closed || !key.Guest && key.Gen != h.client.Generation() {
 		return nil, nil, context.Canceled
 	}
 	w := h.rooms[key]
@@ -89,16 +107,25 @@ func (h *Hub) Subscribe(key Key, priority bool) (<-chan Event, func(), error) {
 			}
 			var oldest *worker
 			var chosen Key
+			oldestOverlay := false
 			for k, candidate := range h.rooms {
 				protected := false
+				hasOverlay := len(candidate.members) == 0
 				for sub := range candidate.members {
 					protected = protected || sub.priority
+					hasOverlay = hasOverlay || sub.overlay
 				}
-				if !protected && (oldest == nil || candidate.started.Before(oldest.started)) {
-					oldest, chosen = candidate, k
+				if !protected && (oldest == nil || hasOverlay && !oldestOverlay || hasOverlay == oldestOverlay && candidate.started.Before(oldest.started)) {
+					oldest, chosen, oldestOverlay = candidate, k, hasOverlay
 				}
 			}
 			if oldest != nil {
+				for sub := range oldest.members {
+					select {
+					case sub.ch <- Event{Type: "room_capacity"}:
+					default:
+					}
+				}
 				h.stop(chosen, oldest)
 			}
 		}
@@ -115,7 +142,7 @@ func (h *Hub) Subscribe(key Key, priority bool) (<-chan Event, func(), error) {
 		w.linger.Stop()
 		w.linger = nil
 	}
-	sub := &subscriber{make(chan Event, 128), priority}
+	sub := &subscriber{ch: make(chan Event, 128), priority: priority, overlay: overlay}
 	w.members[sub] = true
 	return sub.ch, func() {
 		h.mu.Lock()
@@ -139,8 +166,11 @@ func (h *Hub) Subscribe(key Key, priority bool) (<-chan Event, func(), error) {
 func (h *Hub) publish(key Key, w *worker, event Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.rooms[key] != w || key.Gen != h.client.Generation() {
+	if h.rooms[key] != w || !key.Guest && key.Gen != h.client.Generation() {
 		return
+	}
+	if h.observe != nil {
+		h.observe(key.Room, event)
 	}
 	for sub := range w.members {
 		select {
@@ -190,16 +220,20 @@ func (h *Hub) connect(ctx context.Context, key Key, emit func(Event)) error {
 		} `json:"host_list"`
 	}
 	query := url.Values{"id": {key.Room}, "type": {"0"}}
-	err := h.client.Get(ctx, bili.Live, "/xlive/web-room/v1/index/getDanmuInfo", query, true, &info)
+	get := h.client.Get
+	if key.Guest {
+		get = h.client.GuestGet
+	}
+	err := get(ctx, bili.Live, "/xlive/web-room/v1/index/getDanmuInfo", query, true, &info)
 	if err != nil {
 		return err
 	}
 	a, err := h.client.Identity(ctx)
-	if err != nil || a.AccountGen != key.Gen {
+	if err != nil || !key.Guest && a.AccountGen != key.Gen {
 		return context.Canceled
 	}
 	uid := json.Number("0")
-	if a.Session != "" {
+	if !key.Guest && a.Session != "" {
 		account, err := h.client.Account(ctx)
 		if err != nil {
 			return err
@@ -211,10 +245,13 @@ func (h *Hub) connect(ctx context.Context, key Key, emit func(Event)) error {
 		return ErrWire
 	}
 	header := http.Header{"Origin": []string{"https://live.bilibili.com"}, "User-Agent": []string{bili.UA}}
-	if value := h.client.Cookies(a, a.Session == ""); value != "" {
+	if value := h.client.Cookies(a, key.Guest || a.Session == ""); value != "" {
 		header.Set("Cookie", value)
 	}
-	dial := &h.dialer
+	dial := h.dial
+	if dial == nil {
+		dial = h.dialer.DialContext
+	}
 	var conn *websocket.Conn
 	for _, entry := range info.Hosts {
 		host := strings.ToLower(entry.Host)
@@ -222,7 +259,7 @@ func (h *Hub) connect(ctx context.Context, key Key, emit func(Event)) error {
 			continue
 		}
 		var res *http.Response
-		conn, res, err = dial.DialContext(ctx, "wss://"+net.JoinHostPort(host, strconv.Itoa(entry.Port))+"/sub", header)
+		conn, res, err = dial(ctx, "wss://"+net.JoinHostPort(host, strconv.Itoa(entry.Port))+"/sub", header)
 		if res != nil && err != nil {
 			res.Body.Close()
 		}

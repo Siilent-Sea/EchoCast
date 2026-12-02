@@ -66,7 +66,7 @@ type diagnosticPreview struct {
 	At      time.Time
 }
 
-var diagnosticSecrets = regexp.MustCompile(`(?i)(sessdata|bili_jct|buvid[34]|b_nut|control_token|qrcode_key|x-echocast-csrf|x-echocast-control-token|authorization|cookies?|set-cookie)\s*[:=]\s*[^\r\n]+`)
+var diagnosticSecrets = regexp.MustCompile(`(?i)(sessdata|bili_jct|buvid[34]|b_nut|control_token|qrcode_key|x-echocast-csrf|x-echocast-control-token|authorization|subp?|x-xsrf-token|cookies?|set-cookie)\s*[:=]\s*[^\r\n]+`)
 var diagnosticURL = regexp.MustCompile(`(?i)(https?://[^\s<>?#"']+)[?#][^\s<>"']+`)
 var diagnosticHome = regexp.MustCompile(`(?i)(/users/|/home/|[a-z]:\\users\\)[^\r\n"']+`)
 
@@ -131,7 +131,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		write(w, 201, map[string]string{"file": name})
 		return
 	}
-	if !slices.Contains([]string{"onboarding", "radio", "live", "epg", "settings", "about"}, p.View) ||
+	if !slices.Contains([]string{"onboarding", "radio", "live", "epg", "settings", "about", "playlist", "wall", "dashboard", "recorder", "social", "insights"}, p.View) ||
 		!slices.Contains([]string{"light", "dark"}, p.Theme) || !slices.Contains([]string{"zh-Hans", "zh-Hant"}, p.Locale) ||
 		p.Width < 1 || p.Width > 20000 || p.Height < 1 || p.Height > 20000 || len(p.Feedback) > 8000 || len(p.Screenshots) > 3 {
 		problem(w, 400, "invalid_diagnostic_fields")

@@ -1,14 +1,20 @@
 import {StrictMode,useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createPortal} from 'react-dom'
-import {CalendarDays, ChevronDown, CircleHelp, Ellipsis, Globe2, Moon, Radio as RadioIcon, ScanLine, Settings as SettingsIcon, Sun, Waves} from 'lucide-react'
+import {Activity, ChartNoAxesCombined, HardDrive, LayoutGrid, ListMusic, MessageSquare, CalendarDays, ChevronDown, CircleHelp, Ellipsis, Globe2, Moon, Radio as RadioIcon, ScanLine, Settings as SettingsIcon, Sun, Waves} from 'lucide-react'
 import {api,APIError,query,status as loadStatus} from './api'
 import {translator,type Locale,type T} from './i18n'
 import {useEvents} from './events'
 import {Guide} from './Guide'
+import {Playlist} from './Playlist'
+import {Wall,type Tile} from './Wall'
+import {Dashboard} from './Dashboard'
+import {Recorder} from './Recorder'
+import {Social,StatusDrawer} from './Social'
+import {Insights} from './Insights'
 import {Live,type ChatEntry} from './Live'
 import {Welcome,AddChannel,QR} from './Onboarding'
-import {Radio,type RadioEdit} from './Radio'
+import {Radio,type RadioEdit,type RadioResume} from './Radio'
 import {About,Diagnostics,LocalBrowser,Settings,shortcutActions,views} from './Settings'
 import {Avatar,Empty,Mark,Modal,errorText,save,stored} from './ui'
 import type {Controls} from './Player'
@@ -21,7 +27,7 @@ type Overlay='add'|'qr'|'local'|'diagnostics'|'update'|null
 const hashView=()=>views.find(v=>'#'+v===location.hash)
 const pairAtLoad=new URLSearchParams(location.hash.slice(1)).get('pair')||''
 if(pairAtLoad)history.replaceState(null,'',location.pathname+location.search)
-const icons={radio:Waves,live:RadioIcon,epg:CalendarDays,settings:SettingsIcon,about:CircleHelp}
+const icons={radio:Waves,live:RadioIcon,epg:CalendarDays,settings:SettingsIcon,about:CircleHelp,playlist:ListMusic,wall:LayoutGrid,dashboard:MessageSquare,recorder:HardDrive,social:Activity,insights:ChartNoAxesCombined}
 
 function Switcher({channels,active,mode,liveByUID,t,onPick,onBrowse,open,setOpen}:{
  channels:Channel[];active:string[];mode:Config['switcher'];liveByUID:Record<string,boolean>;t:T;onPick:(uid:string,isolate:boolean)=>void;
@@ -97,6 +103,12 @@ function App(){
  const [liveByUID,setLiveByUID]=useState<Record<string,boolean>>({})
  const [liveError,setLiveError]=useState(false)
  const [chat,setChat]=useState<ChatEntry[]>([])
+ const [wall,setWall]=useState<Tile[]>([])
+ const [wallFocus,setWallFocus]=useState('')
+ const [roomFeed,setRoomFeed]=useState<Record<string,ChatEntry[]>>({})
+ const [chosenRoom,setChosenRoom]=useState('')
+ const [recorderChange,setRecorderChange]=useState(0)
+ const [drawer,setDrawer]=useState(false)
  const [stopPending,setStopPending]=useState(false)
  const seq=useRef(0)
  const statusSequence=useRef(0)
@@ -107,6 +119,7 @@ function App(){
  const controls=useRef<Controls|null>(null)
  const mark=useRef<(()=>void)|null>(null)
  const resync=useRef<(()=>void)|null>(null)
+ const radioResume=useRef(new Map<string,RadioResume>())
  const random=useRef<(()=>void)|null>(null)
  const authGeneration=useRef(-1)
  const report=(err:unknown)=>setBanner(errorText(err,t))
@@ -118,7 +131,7 @@ function App(){
    if(request!==statusSequence.current)return
    if(authGeneration.current!==s.account_gen){
     authGeneration.current=s.account_gen
-    setChat([])
+    setChat([]);setRoomFeed({});radioResume.current.clear()
    }
    setAuth(s);setPairRequired(false);setCooldown(Math.max(s.main_cooldown_sec,s.live_cooldown_sec))
   }catch(e){
@@ -135,7 +148,10 @@ function App(){
    const selected=current.filter(uid=>list.some(c=>c.uid===uid))
    return selected.length?selected:list.length?[cfg.default_channel||list[0].uid]:[]
   })
-  if(!list.length){setScreen('onboarding');setWelcome(true);setPinned(undefined)}
+  if(!list.length){
+   setScreen(v=>['radio','live','epg','dashboard','social'].includes(v)?'onboarding':v)
+   setPinned(undefined)
+  }
  }
  useEffect(()=>{void refreshStatus()},[])
  useEffect(()=>{
@@ -216,8 +232,35 @@ function App(){
   const timer=setInterval(load,45_000)
   return()=>{ctl.abort();clearInterval(timer)}
  },[channelSignature,auth?.account_gen])
- const topics=['catalog','jobs','account','live_status',...(liveView?[(chatOpen?'danmaku:':'room_status:')+roomId]:[])]
+ const dashboardRoom=chosenRoom||channel?.room_id||''
+ const wallTopics=screen==='wall'?wall.filter(tile=>!tile.hidden).map(tile=>(wallFocus===tile.room.room_id?'danmaku:':'overlay:')+tile.room.room_id):[]
+ const topics=Array.from(new Set(['catalog','jobs','account','live_status','recorder',...wallTopics,
+  ...(liveView?[(chatOpen?'danmaku:':'room_status:')+roomId]:[]),
+  ...(screen==='dashboard'&&dashboardRoom&&dashboardRoom!=='0'?['danmaku:'+dashboardRoom]:[]),
+  ...(drawer&&roomId&&roomId!=='0'&&!liveView?['room_status:'+roomId]:[])]))
+ const topicRooms=wallTopics.join(',')
+ useEffect(()=>{
+  if(screen!=='wall'&&screen!=='dashboard'){setRoomFeed({});return}
+  const keep=new Set(screen==='wall'?wall.filter(x=>!x.hidden).map(x=>x.room.room_id):[dashboardRoom])
+  setRoomFeed(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>keep.has(id))))
+ },[topicRooms,screen,dashboardRoom])
  useEvents(Boolean(auth)&&!stopped,topics,event=>{
+  if(event.topic==='recorder'){setRecorderChange(n=>n+1);return}
+  if(event.topic.startsWith('overlay:')||event.topic.startsWith('danmaku:')&&(screen==='wall'||screen==='dashboard')){
+   const room=event.topic.split(':')[1]
+   const data=event.data as ChatEvent
+   const entry={...data,seq:++seq.current}
+   setRoomFeed(v=>({...v,[room]:[...(v[room]||[]).slice(-249),entry]}))
+  }
+  if(event.topic==='live_status'){
+   const data=event.data as {room_id:string;live_status:boolean}
+   const configured=channels.find(c=>c.room_id===data.room_id)
+   if(configured)setLiveByUID(v=>({...v,[configured.uid]:data.live_status}))
+   setLiveRooms(v=>{
+    const previous=v[data.room_id]||{room_id:data.room_id,title:'',live_status:0,area_name:'',online:0}
+    return {...v,[data.room_id]:{...previous,live_status:data.live_status?1:0}}
+   })
+  }
   if(event.topic==='catalog'){
    refreshRevision(n=>n+1)
    const data=event.data as {state:string}
@@ -323,7 +366,7 @@ function App(){
  const epgRevision=pinned||revision
  const stale=Boolean(capability&&capability.build_time!==__ECHOCAST_BUILD_TIME__)
  const active=Boolean(channel)&&screen!=='onboarding'
- const tabs=active?views:['settings','about'] as const
+ const tabs=active?views:['playlist','wall','recorder','insights','settings','about'] as const
  return <>
   <header className="topbar" ref={header}>
    <button className="brand" aria-label="EchoCast" onClick={goWelcome}><Mark/><span><strong>EchoCast</strong><small>{t('brand')}</small></span></button>
@@ -354,15 +397,23 @@ function App(){
     onChoose={c=>{pick(c.uid,true);navigate(hashView()||settings.startup_view)}} onAdd={()=>setOverlay('add')} onQR={()=>setOverlay('qr')} canAdd={auth.can_control} owner={auth.owner}/>}
    {screen==='radio'&&channel&&<Radio key={auth.account_gen+':'+signature} t={t} uids={uids} revision={revision} jump={jump} clearJump={()=>setJump(undefined)}
     theater={theater} onTheater={toggleTheater} controls={controls} mark={mark} onPin={id=>{if(jump?.revision.revision_id===id)setPinned(jump.revision);else if(revision?.revision_id===id)setPinned(revision)}}
-    resync={resync} random={random} left={left} right={right} setLeft={setLeft} setRight={setRight}
+    resume={radioResume} resync={resync} random={random} left={left} right={right} setLeft={setLeft} setRight={setRight}
     annotationOpen={annotationOpen} setAnnotation={setAnnotation} defaultMuted={settings.default_muted} canEdit={auth.can_control}
     ffmpeg={Boolean(capability?.ffmpeg)} skip={settings.skip_silence} onSkip={v=>{void edit({skip_silence:v}).catch(report)}}
     onRefresh={()=>{void Promise.all(uids.map(uid=>api('/channels/'+uid+'/refresh','POST',{}))).then(()=>setBanner(t('refreshStarted'))).catch(report)}}
-    configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
+    roots={auth.owner?(settings.roots||[]):[]} exportAvailable={auth.owner&&Boolean(capability?.ffmpeg)} configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
    {screen==='live'&&channel&&<Live key={channel.room_id+':'+auth.account_gen} channel={channel} room={liveRooms[channel.room_id]} chat={chat} auth={auth} t={t}
     right={chatOpen} setRight={v=>{setChatOpen(v);save('chat-open',v)}} theater={theater} onTheater={toggleTheater} controls={controls} muted={settings.default_muted} refreshStatus={()=>void refreshStatus()}/>}
    {screen==='live'&&liveError&&<p className="global-note" role="status">{t('error')}</p>}
    {screen==='epg'&&<Guide revision={epgRevision} t={t} jump={part=>{if(epgRevision){setJump({part,revision:epgRevision,uids});navigate('radio')}}}/>}
+   {screen==='playlist'&&<Playlist key={auth.account_gen} t={t} auth={auth} muted={settings.default_muted} controls={controls}/>}
+   {screen==='wall'&&<Wall cards={wall} setCards={setWall} chat={roomFeed} auth={auth} t={t} focus={wallFocus} setFocus={setWallFocus}/>}
+   {screen==='dashboard'&&<Dashboard key={dashboardRoom+':'+auth.account_gen} room={dashboardRoom==='0'?'':dashboardRoom} setRoom={setChosenRoom} channels={channels} auth={auth} t={t} events={roomFeed[dashboardRoom]||[]}/>}
+   {screen==='recorder'&&<Recorder auth={auth} t={t} roots={settings.roots||[]} cap={capability} changes={recorderChange} muted={settings.default_muted} onSettings={()=>void reload().catch(report)}/>}
+   {screen==='social'&&<Social channel={channel} auth={auth} t={t} configRevision={settings.revision} reload={()=>void reload().catch(report)}/>}
+   {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t}/>}
+   {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
+   {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} onClose={()=>setDrawer(false)}/>}
    {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} edit={edit} reload={reload}
     onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance}/>}
    {screen==='about'&&<About t={t} capability={capability} revision={epgRevision} channels={channels} onUpdate={()=>void checkUpdate()} onDiagnostics={()=>setOverlay('diagnostics')} stale={stale}/>}

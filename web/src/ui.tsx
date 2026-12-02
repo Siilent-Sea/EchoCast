@@ -11,6 +11,7 @@ export function stored<T>(key:string,initial:T):T{
 export function save<T>(key:string,value:T){try{localStorage.setItem('echocast-'+key,JSON.stringify(value))}catch{}}
 export function errorText(e:unknown,t:T):string{
   if(e instanceof APIError){
+    if(e.code==='lyrics_unavailable'||e.code==='archive_unavailable'||e.code==='weibo_unavailable')return t('unavailable')
     if(e.code==='bilibili_login_required')return t('loginRequired')
     if(e.code==='bilibili_csrf_required')return t('csrfRequired')
     if(e.code==='ffmpeg_unavailable')return t('ffmpegMissing')

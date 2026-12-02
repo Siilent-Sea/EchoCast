@@ -235,3 +235,29 @@ func TestFLVPreservesAudioStartingBeforeVideo(t *testing.T) {
 		t.Fatalf("initial A/V offset: %v", times)
 	}
 }
+
+func TestWeiboImageRefererAndCookieIsolation(t *testing.T) {
+	b := New(nil, func() uint64 { return 5 })
+	b.weibo = weiboClient(transport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "https://weibo.com/" {
+			t.Fatalf("image headers leaked or lacked origin")
+		}
+		return response(r, 200, http.Header{"Content-Type": {"image/jpeg"}, "Set-Cookie": {"SUB=fixture"}}, "IMG", 3), nil
+	}))
+	resource := Resource{Purpose: WeiboImage, Generation: 5, URL: parsed("https://wx1.sinaimg.cn/synthetic.jpg")}
+	handle, err := b.Mint(resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", handle, nil)
+	req.Header.Set("Cookie", "SESSDATA=test; SUB=weibo")
+	req.Header.Set("Authorization", "Bearer fixture")
+	w := httptest.NewRecorder()
+	if err := b.Serve(w, req, resource); err != nil || w.Code != 200 || w.Header().Get("Set-Cookie") != "" || w.Body.String() != "IMG" {
+		t.Fatalf("proxy outcome %d %v", w.Code, err)
+	}
+	resource.URL = parsed("https://sinaimg.cn.example.invalid/image.jpg")
+	if _, err := b.Mint(resource); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("image boundary %v", err)
+	}
+}

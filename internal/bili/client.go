@@ -499,3 +499,17 @@ func (c *Client) PollQR(ctx context.Context, key string, gen uint64) (int, error
 	}
 	return 0, c.Change(session, csrf, gen)
 }
+
+// GuestGet uses only the persisted device identity.
+func (c *Client) GuestGet(ctx context.Context, base, path string, q url.Values, signed bool, out any) error {
+	a, err := c.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	a.Session, a.CSRF = "", ""
+	data, err := c.request(ctx, base, path, q, nil, signed, true, false, a)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, out)
+}

@@ -2,7 +2,7 @@ import type {Plan} from './types'
 
 type Disposal=()=>void
 type PlaybackOptions = {
-  load:(signal:AbortSignal)=>Promise<Plan>; progressive?:(signal:AbortSignal)=>Promise<Plan>; offset:number; muted:boolean; volume:number; rate:number
+  load:(signal:AbortSignal)=>Promise<Plan>; progressive?:(signal:AbortSignal)=>Promise<Plan>; offset:number; startPaused?:boolean; muted:boolean; volume:number; rate:number
   onSuppressed:(value:boolean)=>void; onFailure:()=>void; onPlan:(plan:Plan)=>void
 }
 export const mse=()=>!(/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)
@@ -13,10 +13,10 @@ export const preferNativeHLS=()=>nativeHLS()&&(/iPhone|iPad|iPod/.test(navigator
 
 class MediaController {
   private serial=0
-  private active?:{id:number;video:HTMLVideoElement;abort:AbortController;disposal:Disposal}
-  private clear(){
-    const old=this.active
-    this.active=undefined
+  private active=new Map<string,{id:number;video:HTMLVideoElement;abort:AbortController;disposal:Disposal}>()
+  private clear(key:string){
+    const old=this.active.get(key)
+    this.active.delete(key)
     if (!old) return
     old.abort.abort()
     old.video.pause()
@@ -24,17 +24,22 @@ class MediaController {
     old.video.removeAttribute('src')
     old.video.load()
   }
-  attach(video:HTMLVideoElement,options:PlaybackOptions):Disposal{
-    this.clear()
+  solo(tile:string|undefined){
+    for(const [key,lease] of this.active)if(key!=='primary')lease.video.muted=key!==tile
+  }
+  attach(video:HTMLVideoElement,options:PlaybackOptions,tile?:string):Disposal{
+    const key=tile||'primary'
+    if(tile){this.clear('primary');this.clear(key)}
+    else for(const previous of this.active.keys())this.clear(previous)
     const id=++this.serial
     const ctl=new AbortController()
     const lease={id,video,abort:ctl,disposal:()=>{}}
-    this.active=lease
+    this.active.set(key,lease)
     video.controls=false
     video.volume=options.volume
     video.muted=options.muted
     video.playbackRate=options.rate
-    const current=()=>this.active?.id===id&&!ctl.signal.aborted
+    const current=()=>this.active.get(key)?.id===id&&!ctl.signal.aborted
     const start=async ()=>{
       const root=await options.load(ctl.signal)
       if (!current()) return
@@ -81,6 +86,7 @@ class MediaController {
           if (!valid()||autoplayAttempted) return
           autoplayAttempted=true
           if (resumeAt>0&&Number.isFinite(video.duration)) video.currentTime=Math.min(resumeAt,Math.max(0,video.duration-0.01))
+          if(options.startPaused)return
           void video.play().then(()=>{if(valid())options.onSuppressed(false)}).catch(err=>{
             if (!valid()||err.name==='AbortError') return
             if (err.name!=='NotAllowedError'){fallback();return}
@@ -116,13 +122,13 @@ class MediaController {
             dispose=()=>adapter.reset()
             adapter.on(dash.MediaPlayer.events.ERROR,fallback)
             adapter.initialize(video,plan.media_handle,false)
-          }else if(plan.transport==='ws-flv'){
+          }else if(plan.transport==='ws-flv'||plan.transport==='http-flv'){
             const lib=(await import('mpegts.js')).default
             if(!valid())return
-            if(!lib.getFeatureList().mseLivePlayback){fallback();return}
+            if(plan.transport==='ws-flv'&&!lib.getFeatureList().mseLivePlayback){fallback();return}
             const endpoint=new URL(plan.media_handle,location.href)
-            endpoint.protocol=location.protocol==='https:'?'wss:':'ws:'
-            const adapter=lib.createPlayer({type:'flv',isLive:true,url:endpoint.href},{autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:15,autoCleanupMinBackwardDuration:8,liveBufferLatencyChasing:true})
+            if(plan.transport==='ws-flv')endpoint.protocol=location.protocol==='https:'?'wss:':'ws:'
+            const adapter=lib.createPlayer({type:'flv',isLive:plan.transport==='ws-flv',url:endpoint.href},{autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:15,autoCleanupMinBackwardDuration:8,liveBufferLatencyChasing:true})
             dispose=()=>adapter.destroy()
             adapter.on(lib.Events.ERROR,fallback)
             adapter.attachMediaElement(video)
@@ -131,7 +137,7 @@ class MediaController {
             const Hls=(await import('hls.js')).default
             if(!valid())return
             if(!Hls.isSupported()){fallback();return}
-            const adapter=new Hls({backBufferLength:15})
+            const adapter=new Hls({backBufferLength:15,maxBufferLength:tile?9:30,maxMaxBufferLength:tile?15:60})
             dispose=()=>adapter.destroy()
             adapter.on(Hls.Events.ERROR,(_,info)=>{if(info.fatal)fallback()})
             adapter.attachMedia(video)
@@ -144,7 +150,7 @@ class MediaController {
       await use()
     }
     void start().catch(()=>{if(current())options.onFailure()})
-    return ()=>{if(this.active?.id===id)this.clear()}
+    return ()=>{if(this.active.get(key)?.id===id)this.clear(key)}
   }
 }
 export const player = new MediaController()

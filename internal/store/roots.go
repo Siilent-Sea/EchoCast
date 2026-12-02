@@ -106,3 +106,11 @@ func Component(value string) string {
 	}
 	return value
 }
+
+// ReadDirectory provides an os.Root-relative filesystem for bounded scanners.
+func (g RootGrant) ReadDirectory(dataDir string) (*os.Root, error) {
+	if !slices.Contains(g.Permissions, "list") || !slices.Contains(g.Permissions, "read-media") {
+		return nil, ErrRoot
+	}
+	return g.open(dataDir)
+}

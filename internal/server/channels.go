@@ -22,6 +22,7 @@ import (
 
 	"echocast/internal/bili"
 	"echocast/internal/media"
+	"echocast/internal/providers"
 	"echocast/internal/radio"
 	"echocast/internal/segments"
 	"echocast/internal/store"
@@ -265,6 +266,7 @@ func (s *Server) probeChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 type channelEdit struct {
+	Weibo    *string `json:"weibo_uid"`
 	Revision *uint64 `json:"expected_revision"`
 	UID      string  `json:"uid"`
 	Alias    *string `json:"alias"`
@@ -273,6 +275,13 @@ type channelEdit struct {
 }
 
 func applyChannel(c *bili.Channel, p channelEdit) error {
+	if p.Weibo != nil {
+		uid := providers.WeiboUID(*p.Weibo)
+		if strings.TrimSpace(*p.Weibo) != "" && uid == "" {
+			return segments.ErrInput
+		}
+		c.WeiboUID = uid
+	}
 	if p.Alias != nil {
 		if len(*p.Alias) > 8192 {
 			return segments.ErrInput

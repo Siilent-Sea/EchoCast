@@ -23,11 +23,12 @@ import (
 type Purpose string
 
 const (
-	Media Purpose = "media"
-	Image Purpose = "image"
-	HLS   Purpose = "hls"
-	MPD   Purpose = "mpd"
-	FLV   Purpose = "ws/live"
+	Media      Purpose = "media"
+	Image      Purpose = "image"
+	WeiboImage Purpose = "weibo-image"
+	HLS        Purpose = "hls"
+	MPD        Purpose = "mpd"
+	FLV        Purpose = "ws/live"
 )
 
 var ErrHandle = errors.New("media handle expired or unknown")
@@ -51,6 +52,7 @@ type Broker struct {
 	warm       chan struct{}
 	closed     bool
 	client     *http.Client
+	weibo      *http.Client
 	generation func() uint64
 }
 
@@ -58,11 +60,11 @@ func New(client *http.Client, generation func() uint64) *Broker {
 	if client == nil {
 		client = Client(nil)
 	}
-	return &Broker{items: map[string]Resource{}, keys: map[[32]byte]string{}, active: map[uint64]map[*context.CancelFunc]bool{}, warm: make(chan struct{}, 4), client: client, generation: generation}
+	return &Broker{items: map[string]Resource{}, keys: map[[32]byte]string{}, active: map[uint64]map[*context.CancelFunc]bool{}, warm: make(chan struct{}, 4), client: client, weibo: weiboClient(nil), generation: generation}
 }
 func (b *Broker) Mint(r Resource) (string, error) {
 	if r.Local == nil && r.Purpose != MPD {
-		if err := Validate(r.URL); err != nil {
+		if err := validatePurpose(r.URL, r.Purpose); err != nil {
 			return "", err
 		}
 	}
@@ -171,6 +173,7 @@ func (b *Broker) Close() {
 	clear(b.keys)
 	b.mu.Unlock()
 	b.client.CloseIdleConnections()
+	b.weibo.CloseIdleConnections()
 }
 
 func (b *Broker) Resolve(key string, p Purpose) (Resource, error) {
@@ -183,7 +186,7 @@ func (b *Broker) Resolve(key string, p Purpose) (Resource, error) {
 	return r, nil
 }
 func (b *Broker) Fetch(ctx context.Context, r Resource, method, byteRange, ifRange string) (*http.Response, error) {
-	if err := Validate(r.URL); err != nil {
+	if err := validatePurpose(r.URL, r.Purpose); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, r.URL.String(), nil)
@@ -198,6 +201,10 @@ func (b *Broker) Fetch(ctx context.Context, r Resource, method, byteRange, ifRan
 	}
 	if ifRange != "" {
 		req.Header.Set("If-Range", ifRange)
+	}
+	if r.Purpose == WeiboImage {
+		req.Header.Set("Referer", "https://weibo.com/")
+		return b.weibo.Do(req)
 	}
 	return b.client.Do(req)
 }

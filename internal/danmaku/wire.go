@@ -180,19 +180,43 @@ func JSON(payload []byte) (Event, bool) {
 	case "WATCHED_CHANGE":
 		event.Count = number(raw.Data["num"])
 		return event, true
-	case "SUPER_CHAT_MESSAGE", "SEND_GIFT", "GUARD_BUY", "INTERACT_WORD":
+	case "SUPER_CHAT_MESSAGE", "SEND_GIFT", "GUARD_BUY", "INTERACT_WORD", "ONLINE_RANK_COUNT":
 		event.UID = text(raw.Data["uid"])
-		event.ID = text(raw.Data["id"])
+		event.ID = text(raw.Data["tid"])
 		if event.ID == "" {
-			event.ID = text(raw.Data["tid"])
+			event.ID = text(raw.Data["id"])
 		}
 		event.Name = text(raw.Data["uname"])
+		event.Count = number(raw.Data["num"])
+		event.TS = number(raw.Data["timestamp"])
+		if event.TS == 0 {
+			event.TS = number(raw.Data["start_time"])
+		}
 		event.Text = text(raw.Data["message"])
 		if event.Text == "" {
 			event.Text = text(raw.Data["giftName"])
 		}
-		event.Count = number(raw.Data["num"])
-		event.Coin = number(raw.Data["total_coin"])
+		switch key {
+		case "SUPER_CHAT_MESSAGE":
+			event.Coin = 1000 * number(raw.Data["price"])
+			if info, ok := raw.Data["user_info"].(map[string]any); ok {
+				event.Name = text(info["uname"])
+			}
+		case "SEND_GIFT":
+			if text(raw.Data["coin_type"]) == "gold" {
+				event.Coin = number(raw.Data["total_coin"])
+			}
+		case "GUARD_BUY":
+			event.Coin = max(0, event.Count) * number(raw.Data["price"])
+			event.Guard = number(raw.Data["guard_level"])
+			if event.ID == "" {
+				event.ID = event.UID + ":" + strconv.FormatInt(event.TS, 10) + ":" + strconv.FormatInt(event.Guard, 10)
+			}
+		case "INTERACT_WORD":
+			event.Action = number(raw.Data["msg_type"])
+		case "ONLINE_RANK_COUNT":
+			event.Count = number(raw.Data["count"])
+		}
 		return event, true
 	}
 	return Event{}, false

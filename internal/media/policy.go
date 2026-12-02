@@ -263,3 +263,34 @@ func Client(transport http.RoundTripper) *http.Client {
 		return nil
 	}}
 }
+
+func validatePurpose(u *url.URL, p Purpose) error {
+	if p != WeiboImage {
+		return Validate(u)
+	}
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return ErrPolicy
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "sinaimg.cn" || strings.HasSuffix(host, ".sinaimg.cn") {
+		return nil
+	}
+	return ErrPolicy
+}
+func weiboClient(transport http.RoundTripper) *http.Client {
+	if transport == nil {
+		transport = NewTransport()
+	}
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) > 5 {
+			return ErrPolicy
+		}
+		if err := validatePurpose(r.URL, WeiboImage); err != nil {
+			return err
+		}
+		r.Header.Del("Cookie")
+		r.Header.Del("Authorization")
+		r.Header.Set("Referer", "https://weibo.com/")
+		return nil
+	}}
+}

@@ -50,7 +50,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, next http.Han
 	upgrade := websocket.IsWebSocketUpgrade(r)
 	mut := r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS"
 	hostOnly := strings.HasPrefix(p, "/fs/") || strings.HasPrefix(p, "/auth/qr/") || strings.HasPrefix(p, "/auth/weibo/") ||
-		p == "/auth/csrf" || p == "/auth/logout" || p == "/lifecycle/shutdown"
+		strings.HasPrefix(p, "/analytics/viewer/") || strings.HasPrefix(p, "/export/") || p == "/recorder/open-folder" || p == "/auth/csrf" || p == "/auth/logout" || p == "/lifecycle/shutdown"
 	if hostOnly && !local {
 		problem(w, 403, "owner_required")
 		return

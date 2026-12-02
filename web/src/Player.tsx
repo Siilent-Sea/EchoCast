@@ -5,8 +5,9 @@ import {player} from './media'
 import {save,stored} from './ui'
 import {timestamp,type Plan} from './types'
 import type {T} from './i18n'
+import type {Loop} from './playbackOrder'
+export type {Loop} from './playbackOrder'
 
-export type Loop='off'|'single'|'list'|'random'
 export interface Controls {play:()=>void; mute:()=>void; volume:(n:number)=>void; seek:(n:number)=>void; fullscreen:()=>void}
 interface Props {
   source?:{key:string;offset:number;load:(signal:AbortSignal,quality:number)=>Promise<Plan>}
@@ -14,7 +15,7 @@ interface Props {
   heading:string; subtitle?:string; children?:ReactNode; offline?:string
   controls:RefObject<Controls|null>; video:RefObject<HTMLVideoElement|null>
   onTime?:(sec:number)=>void; onEnded?:()=>void; onScrub?:()=>void; onPause?:(pause:boolean)=>void; progressive?:(signal:AbortSignal,quality:number)=>Promise<Plan>
-  auto?:boolean; setAuto?:(value:boolean)=>void; loop?:Loop; setLoop?:(value:Loop)=>void
+  startPaused?:boolean; auto?:boolean; setAuto?:(value:boolean)=>void; loop?:Loop; setLoop?:(value:Loop)=>void
 }
 function ControlsPopover({anchor,variant,children,keepOpen,closeLater}:{anchor:HTMLButtonElement;variant:'player-pop'|'volume-pop';children:ReactNode;keepOpen?:()=>void;closeLater?:()=>void}){
   const [bounds,setBounds]=useState(()=>anchor.getBoundingClientRect())
@@ -88,7 +89,7 @@ export function Player(p:Props){
     setTime(offset.current);setBuffer(0)
     const v=video.current
     return player.attach(v,{
-      load:signal=>source.load(signal,quality),progressive:p.progressive?signal=>p.progressive!(signal,quality):undefined,offset:offset.current,muted,volume,rate,
+      load:signal=>source.load(signal,quality), startPaused:p.startPaused,progressive:p.progressive?signal=>p.progressive!(signal,quality):undefined,offset:offset.current,muted,volume,rate,
       onSuppressed:setSuppressed,onFailure:()=>{setFailure(true);setBuffering(false)},onPlan:setLoaded,
     })
   },[source?.key,quality,serial])

@@ -20,9 +20,14 @@ import (
 	"echocast/internal/bili"
 	"echocast/internal/buildinfo"
 	"echocast/internal/danmaku"
+	"echocast/internal/dashboard"
+	"echocast/internal/exporter"
 	"echocast/internal/ffmpeg"
 	"echocast/internal/media"
+	"echocast/internal/playlist"
+	"echocast/internal/providers"
 	"echocast/internal/radio"
+	"echocast/internal/recorder"
 	"echocast/internal/segments"
 	"echocast/internal/store"
 	"github.com/gorilla/websocket"
@@ -31,6 +36,8 @@ import (
 const api = "/api/v1"
 
 type Config struct {
+	smokeAPI, smokeMedia, smokeArchive                    http.RoundTripper
+	chatDial                                              func(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)
 	DataDir, InstanceID, ControlToken, LANToken, LocalURL string
 	LAN, LanNoAuth, LanControl, Secure, AutoExit          bool
 	AllowedHosts                                          []string
@@ -38,6 +45,8 @@ type Config struct {
 	Logger                                                *log.Logger
 }
 type Settings struct {
+	Recorder       recorder.Settings `json:"recorder"`
+	RecorderRooms  []recorder.Room   `json:"recorder_rooms"`
 	Schema         int               `json:"schema_version"`
 	Revision       uint64            `json:"revision"`
 	Seed           string            `json:"seed"`
@@ -60,11 +69,27 @@ type Settings struct {
 var actions = []string{"play", "mute", "volumeUp", "volumeDown", "seekBack", "seekForward", "theater", "fullscreen", "random", "radio", "live"}
 
 func defaults() Settings {
-	return Settings{Schema: 1, Seed: store.ID(), Epoch: time.Now().Unix(), Channels: []bili.Channel{}, Roots: []store.RootGrant{}, Switcher: "dots", Startup: "radio", Order: "chronological",
+	return Settings{Schema: 1, Recorder: recorder.Defaults(), RecorderRooms: []recorder.Room{}, Seed: store.ID(), Epoch: time.Now().Unix(), Channels: []bili.Channel{}, Roots: []store.RootGrant{}, Switcher: "dots", Startup: "radio", Order: "chronological",
 		Muted: true, Shortcuts: map[string]string{"volumeUp": "ArrowUp", "volumeDown": "ArrowDown", "seekBack": "ArrowLeft", "seekForward": "ArrowRight"}, Categories: map[string]string{}}
 }
 
 type Server struct {
+	archive                   *providers.Archive
+	agencies                  *providers.AgencyDirectory
+	weibo                     *providers.Weibo
+	registry                  *providers.Registry
+	rosters                   *store.Document[providers.Rosters]
+	avatarMu                  sync.Mutex
+	followerMu                sync.Mutex
+	dashboard                 dashboard.Hub
+	discoveredMu              sync.Mutex
+	discovered                map[string]time.Time
+	exporter                  *exporter.Engine
+	exports                   chan struct{}
+	playlists                 *store.Document[playlist.Library]
+	songTags                  *store.Document[playlist.Overrides]
+	lyrics                    *providers.Lyrics
+	recorder                  *recorder.Manager
 	cfg                       Config
 	ctx                       context.Context
 	cancel                    context.CancelFunc
@@ -98,7 +123,7 @@ type Server struct {
 }
 
 func New(cfg Config, spa fs.FS) (*Server, error) {
-	return newServer(cfg, spa, nil, nil)
+	return newServer(cfg, spa, cfg.smokeAPI, cfg.smokeMedia)
 }
 func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Server, error) {
 	settings, err := store.Open(filepath.Join(cfg.DataDir, "config.json"), defaults())
@@ -116,14 +141,31 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, ctx: ctx, cancel: cancel, settings: settings, files: files, csrf: store.ID(), lanSession: store.ID(), lanCSRF: store.ID(),
 		qr: map[string]qrEntry{}, previews: map[string]diagnosticPreview{}, refreshing: map[string]bool{}, lastRefresh: map[string]time.Time{}, revisions: map[string]radio.ScheduleRevision{}, hosts: allowedHosts(cfg)}
+	if err := s.initPlaylists(); err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := s.initExternal(); err != nil {
+		cancel()
+		return nil, err
+	}
 	s.ff = ffmpeg.New(ctx)
+	s.exports = make(chan struct{}, 2)
+	s.exporter = &exporter.Engine{FF: s.ff, Tools: func() (string, string) { return s.ffPath(), s.ffProbePath() }}
 	s.Bili = bili.New(cred, upstream)
 	s.Broker = media.New(media.Client(stream), s.Bili.Generation)
 	s.dm = danmaku.New(ctx, s.Bili)
+	s.dm.Observe(s.dashboard.Ingest)
+	s.discovered = map[string]time.Time{}
+	if cfg.chatDial != nil {
+		s.dm.UseDialer(cfg.chatDial)
+	}
 	s.events = newEvents(s)
 	s.annotations = segments.NewRepository(cfg.DataDir)
 	s.jobs = segments.NewJobs(ctx, s.ff, s.annotations, s.analysisInput, s.ffPath, func(job segments.Job) { s.events.publish("jobs", job) })
 	s.probeTools(settings.Read())
+	s.initializeRecorder()
+	s.tasks.Go(s.sampleDaily)
 	mux := http.NewServeMux()
 	s.routes(mux)
 	s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +219,9 @@ func (s *Server) Close() {
 	s.requestMu.Lock()
 	s.requestMu.Unlock()
 	s.events.close()
+	s.recorder.Close()
 	s.cancel()
+	s.registry.Close()
 	s.Broker.Close()
 	s.jobs.Close()
 	s.dm.Close()
@@ -269,6 +313,16 @@ func sendError(w http.ResponseWriter, err error) {
 		problem(w, 409, "revision_or_interval_conflict")
 	case errors.Is(err, store.ErrRoot), errors.Is(err, media.ErrPolicy):
 		problem(w, 403, "destination_forbidden")
+	case errors.Is(err, dashboard.ErrTransition):
+		problem(w, 409, "invalid_queue_transition")
+	case errors.Is(err, playlist.ErrInput):
+		problem(w, 400, "invalid_playlist_input")
+	case errors.Is(err, recorder.ErrSettings):
+		problem(w, 400, "invalid_recorder_settings")
+	case errors.Is(err, recorder.ErrBusy):
+		problem(w, 409, "recording_capacity")
+	case errors.Is(err, recorder.ErrRoom):
+		problem(w, 404, "room_not_configured")
 	case errors.Is(err, segments.ErrInput):
 		problem(w, 400, "invalid_input")
 	case errors.Is(err, media.ErrHandle), errors.Is(err, os.ErrNotExist):
@@ -290,6 +344,12 @@ func sendError(w http.ResponseWriter, err error) {
 	}
 }
 func (s *Server) routes(m *http.ServeMux) {
+	s.recorderRoutes(m)
+	s.playlistRoutes(m)
+	s.exportRoutes(m)
+	s.dashboardRoutes(m)
+	s.discoveryRoutes(m)
+	s.socialRoutes(m)
 	m.HandleFunc("GET "+api+"/health", func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]string{"version": buildinfo.Version, "build_time": buildinfo.BuildTime}
 		if owner(r) {
@@ -345,7 +405,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST "+api+"/diagnostics/report", s.diagnostics)
 	m.HandleFunc("GET "+api+"/updates/check", s.updates)
 	m.HandleFunc("GET "+api+"/ws/events", s.events.serve)
-	for _, name := range []media.Purpose{media.Media, media.Image, media.HLS, media.MPD, media.FLV} {
+	for _, name := range []media.Purpose{media.Media, media.Image, media.WeiboImage, media.HLS, media.MPD, media.FLV} {
 		m.HandleFunc("GET "+api+"/proxy/"+string(name)+"/{handle}", func(w http.ResponseWriter, r *http.Request) { s.proxy(w, r, name) })
 	}
 }

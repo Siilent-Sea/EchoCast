@@ -19,16 +19,17 @@ import (
 )
 
 type Channel struct {
-	UID     string   `json:"uid"`
-	Room    string   `json:"room_id"`
-	Name    string   `json:"name"`
-	Alias   string   `json:"alias"`
-	Face    string   `json:"face"`
-	Accent  string   `json:"accent"`
-	Dark    string   `json:"dark_accent"`
-	Light   string   `json:"light_accent"`
-	Source  string   `json:"source"`
-	Sources []Source `json:"sources"`
+	WeiboUID string   `json:"weibo_uid,omitempty"`
+	UID      string   `json:"uid"`
+	Room     string   `json:"room_id"`
+	Name     string   `json:"name"`
+	Alias    string   `json:"alias"`
+	Face     string   `json:"face"`
+	Accent   string   `json:"accent"`
+	Dark     string   `json:"dark_accent"`
+	Light    string   `json:"light_accent"`
+	Source   string   `json:"source"`
+	Sources  []Source `json:"sources"`
 }
 type Source struct {
 	ID   string `json:"id"`
@@ -36,13 +37,15 @@ type Source struct {
 	Name string `json:"name"`
 }
 type Room struct {
-	ID     json.Number `json:"room_id"`
-	UID    json.Number `json:"uid"`
-	Title  string      `json:"title"`
-	Live   int         `json:"live_status"`
-	Area   string      `json:"area_name"`
-	Online int64       `json:"online"`
-	Start  string      `json:"live_time"`
+	ID       json.Number `json:"room_id"`
+	UID      json.Number `json:"uid"`
+	Title    string      `json:"title"`
+	Live     int         `json:"live_status"`
+	Area     string      `json:"area_name"`
+	Online   int64       `json:"online"`
+	Start    string      `json:"live_time"`
+	Cover    string      `json:"user_cover"`
+	Keyframe string      `json:"keyframe"`
 }
 
 func (c *Client) Room(ctx context.Context, id string) (Room, error) {
@@ -280,11 +283,13 @@ type Detail struct {
 		Title    string      `json:"part"`
 		Duration int64       `json:"duration"`
 	}
+	Cover     string `json:"pic"`
 	Title     string `json:"title"`
 	Category  string `json:"tname"`
 	Published int64  `json:"pubdate"`
 	Owner     struct {
-		UID json.Number `json:"mid"`
+		Name string      `json:"name"`
+		UID  json.Number `json:"mid"`
 	} `json:"owner"`
 	Stat struct {
 		Danmaku int64 `json:"danmaku"`

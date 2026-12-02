@@ -32,7 +32,12 @@ export function useEvents(enabled:boolean,topics:string[],receive:(event:EventPa
       }
     }
     connect()
+    const refresh=window.setInterval(()=>{
+      const ws=socket.current
+      if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({topics:current.current.topics}))
+    },24_000)
     return ()=>{
+      clearInterval(refresh)
       disposed=true
       clearTimeout(timer)
       socket.current?.close()

@@ -8,7 +8,7 @@ import (
 
 func (s *Server) lookupRoom(w http.ResponseWriter, r *http.Request) (string, bool) {
 	room := r.URL.Query().Get("room_id")
-	if !s.configuredRoom(room) {
+	if !s.allowedRoom(room) {
 		problem(w, 404, "room_not_configured")
 		return "", false
 	}
@@ -81,7 +81,7 @@ func (s *Server) sendChat(w http.ResponseWriter, r *http.Request) {
 	if !input(w, r, &req) {
 		return
 	}
-	if !s.configuredRoom(req.Room) {
+	if !s.allowedRoom(req.Room) {
 		problem(w, 404, "room_not_configured")
 		return
 	}

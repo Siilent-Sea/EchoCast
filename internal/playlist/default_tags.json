@@ -1,0 +1,16 @@
+[
+  {"contains":["粤语","国语","華語","华语","中文"],"language":"Chinese"},
+  {"contains":["日语","日文","日本語"],"language":"Japanese"},
+  {"contains":["english","英文","英语"],"language":"English"},
+  {"contains":["韩语","韓語","한국어"],"language":"Korean"},
+  {"contains":["ballad","抒情"],"style":"Ballad"},
+  {"contains":["摇滚","搖滾"," rock"],"style":"Rock"},
+  {"contains":["爵士","jazz"],"style":"Jazz"},
+  {"contains":["民谣","民謠","folk"],"style":"Folk"},
+  {"contains":["舞曲","dance"],"style":"Dance"},
+  {"contains":["国风","國風","traditional"],"style":"Traditional"},
+  {"contains":["古典","classical"],"style":"Classic"},
+  {"contains":["儿歌","兒歌"],"style":"Children's"},
+  {"contains":["动漫","動漫","acg"],"style":"ACG"},
+  {"contains":["流行","pop"],"style":"Pop"}
+]

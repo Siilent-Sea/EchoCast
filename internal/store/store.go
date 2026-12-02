@@ -211,13 +211,14 @@ func (d *Document[T]) Edit(edit func(*T) error) (T, error) {
 }
 
 type Credentials struct {
-	SchemaVersion int    `json:"schema_version"`
-	AccountGen    uint64 `json:"account_gen"`
-	Session       string `json:"SESSDATA,omitempty"`
-	CSRF          string `json:"bili_jct,omitempty"`
-	Buvid3        string `json:"buvid3,omitempty"`
-	Buvid4        string `json:"buvid4,omitempty"`
-	BNut          string `json:"b_nut,omitempty"`
+	Weibo         map[string]string `json:"weibo_jars,omitempty"`
+	SchemaVersion int               `json:"schema_version"`
+	AccountGen    uint64            `json:"account_gen"`
+	Session       string            `json:"SESSDATA,omitempty"`
+	CSRF          string            `json:"bili_jct,omitempty"`
+	Buvid3        string            `json:"buvid3,omitempty"`
+	Buvid4        string            `json:"buvid4,omitempty"`
+	BNut          string            `json:"b_nut,omitempty"`
 }
 
 // Credentials backups intentionally recover as a guest at the newest
@@ -229,6 +230,7 @@ func OpenCredentials(path string) (*Document[Credentials], error) {
 	}
 	doc.backup = func(_, next Credentials) Credentials {
 		next.Session, next.CSRF = "", ""
+		next.Weibo = nil
 		return next
 	}
 	return doc, nil

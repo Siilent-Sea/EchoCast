@@ -90,10 +90,10 @@ func (b *Broker) relay(w http.ResponseWriter, req *http.Request, r Resource) err
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	if r.Purpose == Image && !strings.HasPrefix(mimeType, "image/") {
+	if (r.Purpose == Image || r.Purpose == WeiboImage) && !strings.HasPrefix(mimeType, "image/") {
 		return errors.New("media is not an image")
 	}
-	if r.Purpose == Image && strings.HasPrefix(mimeType, "image/svg") {
+	if (r.Purpose == Image || r.Purpose == WeiboImage) && strings.HasPrefix(mimeType, "image/svg") {
 		return errors.New("active image format forbidden")
 	}
 	for _, key := range []string{"Accept-Ranges", "Content-Range", "ETag", "Last-Modified"} {

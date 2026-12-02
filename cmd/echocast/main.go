@@ -268,16 +268,20 @@ func run() error {
 	if token == "" {
 		token = store.ID()
 	}
-	s, err := server.New(server.Config{DataDir: profile.Dir, InstanceID: i.ID, ControlToken: i.Token, LANToken: token, LocalURL: jobURL,
+	serverConfig, err := configureSmoke(server.Config{DataDir: profile.Dir, InstanceID: i.ID, ControlToken: i.Token, LANToken: token, LocalURL: jobURL,
 		LAN: ip.IsUnspecified(), LanNoAuth: *noAuth, LanControl: *lanControl, Secure: *proxy || i.TLS, AutoExit: !*noExit,
-		AllowedHosts: strings.Split(*allowed, ","), Shutdown: shutdown, Logger: logger}, web.FS())
+		AllowedHosts: strings.Split(*allowed, ","), Shutdown: shutdown, Logger: logger}, *port, *noBrowser, *noExit)
+	if err != nil {
+		return err
+	}
+	s, err := server.New(serverConfig, web.FS())
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	public := &http.Server{Handler: s, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: tlsConfig}
 	internal := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/proxy/media/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/proxy/media/") && !strings.HasPrefix(r.URL.Path, "/api/v1/proxy/hls/") {
 			http.NotFound(w, r)
 			return
 		}

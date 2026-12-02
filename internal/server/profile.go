@@ -101,6 +101,7 @@ func (s *Server) accountChanged() {
 	s.revisionOrder = nil
 	s.refreshMu.Unlock()
 	s.dm.Reset()
+	s.dashboard.Reset()
 	s.events.publish("account", map[string]uint64{"account_gen": s.Bili.Generation()})
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +167,9 @@ func (s *Server) readSettings(w http.ResponseWriter, r *http.Request) {
 		value.FFmpeg = ""
 		value.FFprobe = ""
 		value.Roots = nil
+		value.Recorder.Root = ""
+		value.Recorder.Webhook = ""
+		value.Recorder.PrivateWebhook = false
 	}
 	value.Channels = nil
 	value.Seed = ""
@@ -202,7 +206,7 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	validPath := func(v *string) bool { return v == nil || *v == "" || filepath.IsAbs(*v) }
 	validEnum := func(v *string, items ...string) bool { return v == nil || slices.Contains(items, *v) }
 	if p.Expected == nil || !validPath(p.FFmpeg) || !validPath(p.FFprobe) ||
-		!validEnum(p.Switcher, "dots", "list", "grid") || !validEnum(p.Startup, "radio", "live", "epg", "settings", "about") || !validEnum(p.Order, "chronological", "reverse", "shuffle") {
+		!validEnum(p.Switcher, "dots", "list", "grid") || !validEnum(p.Startup, "radio", "live", "epg", "settings", "about", "playlist", "wall", "dashboard", "recorder", "social", "insights") || !validEnum(p.Order, "chronological", "reverse", "shuffle") {
 		problem(w, 400, "invalid_settings")
 		return
 	}
