@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>EchoCast · 回声电台</title>
+    <style>html{background:#121721;color-scheme:dark}html[data-theme=light]{background:#f5f0e7;color-scheme:light}</style>
+    <script>try{document.documentElement.dataset.theme=localStorage.getItem('echocast-theme')==='light'?'light':'dark';document.documentElement.lang=localStorage.getItem('echocast-locale')==='zh-Hant'?'zh-Hant':'zh-Hans'}catch{document.documentElement.dataset.theme='dark'}</script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="portal"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

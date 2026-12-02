@@ -1,0 +1,52 @@
+import { useEffect,useRef,useState,type ReactNode } from 'react'
+import {createPortal} from 'react-dom'
+import {Radio, X} from 'lucide-react'
+import {APIError} from './api'
+import type{T} from './i18n'
+
+export function stored<T>(key:string,initial:T):T{
+  try {const value=localStorage.getItem('echocast-'+key);return value===null?initial:JSON.parse(value) as T}
+  catch {return initial}
+}
+export function save<T>(key:string,value:T){try{localStorage.setItem('echocast-'+key,JSON.stringify(value))}catch{}}
+export function errorText(e:unknown,t:T):string{
+  if(e instanceof APIError){
+    if(e.code==='bilibili_login_required')return t('loginRequired')
+    if(e.code==='bilibili_csrf_required')return t('csrfRequired')
+    if(e.code==='ffmpeg_unavailable')return t('ffmpegMissing')
+    if(e.code==='empty_catalog')return t('emptyCatalog')
+    if(e.status===409)return t('stale')
+    if(e.status===403)return t('denied')
+    if(e.status===429)return t('cooldownError')
+    if(e.upstream!==undefined)return t('error')+' (B 站 '+e.upstream+')'
+  }
+  return t('error')
+}
+export function Mark({className=''}:{className?:string}){
+  return <svg className={className} aria-hidden="true" width="37" height="37" viewBox="0 0 40 40" fill="none">
+    <rect x="1" y="1" width="38" height="38" rx="11" fill="currentColor" fillOpacity=".13"/>
+    <path d="M11 11a13 13 0 0 0 0 18m18-18a13 13 0 0 1 0 18M15 15a7 7 0 0 0 0 10m10-10a7 7 0 0 1 0 10" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
+    <circle cx="20" cy="20" r="2.6" fill="currentColor"/>
+  </svg>
+}
+export function Avatar({name,url,size=36}:{name:string;url?:string;size?:number}){
+  const [attempt,setAttempt]=useState(0)
+  useEffect(()=>setAttempt(0),[url])
+  return <span className="avatar" style={{width:size,height:size}}>
+    {url&&attempt<2 ? <img alt="" src={url+(attempt===1?(url.includes('?')?'&':'?')+'retry=1':'')} onError={()=>setAttempt(n=>n+1)}/> : [...name][0]||'E'}
+  </span>
+}
+export function Empty({title,detail,children}:{title:string;detail?:string;children?:ReactNode}){
+  return <div className="empty"><div className="empty-mark"><Radio size={24}/></div><h3>{title}</h3>{detail&&<p>{detail}</p>}{children}</div>
+}
+export function Modal({title,onClose,children,t}:{title:string;onClose:()=>void;children:ReactNode;t:T}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{
+    const element=dialog.current
+    element?.showModal()
+    return ()=>element?.close()
+  },[])
+  return createPortal(<dialog ref={dialog} onCancel={event=>{event.preventDefault();onClose()}} onClick={event=>{if(event.target===event.currentTarget)onClose()}}>
+    <section className="modal-content"><header><h2>{title}</h2><button className="icon" aria-label={t('close')} onClick={onClose}><X size={20}/></button></header>{children}</section>
+  </dialog>,document.getElementById('portal')!)
+}

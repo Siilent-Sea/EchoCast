@@ -1,0 +1,275 @@
+import {useEffect,useMemo,useRef,useState,type RefObject} from 'react'
+import {AudioLines, BookOpen, ChevronLeft, ChevronRight, Clock3, ListMusic, PanelRight, RefreshCw, Shuffle} from 'lucide-react'
+import {api,query} from './api'
+import {Annotations} from './Annotations'
+import {mse} from './media'
+import {Player,type Controls,type Loop} from './Player'
+import {Empty,Modal,errorText,save,stored} from './ui'
+import {partId,timestamp,type Annotation,type MediaRef,type Part,type Plan,type Revision} from './types'
+import type {Key,T} from './i18n'
+
+export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
+type ClockMode='followClock'|'manualOffset'|'paused'
+type Item={part:Part;offset:number;serial:number}
+export const clock=(revision:Revision,now=Date.now()/1000):[Part,number]|undefined=>{
+ if(!revision.total_cycle_sec)return
+ let offset=((now-revision.activation_epoch)%revision.total_cycle_sec+revision.total_cycle_sec)%revision.total_cycle_sec
+ for(const part of revision.parts){
+  if(offset<part.duration_sec)return [part,offset]
+  offset-=part.duration_sec
+ }
+}
+export function nextItem(parts:Part[],item:Part,loop:Loop,auto:boolean):Part|undefined{
+ const index=parts.findIndex(p=>partId(p)===partId(item))
+ if(loop==='single')return item
+ if(!auto)return
+ if(loop==='random'){
+  if(parts.length<2)return parts[0]
+  return parts.filter(p=>partId(p)!==partId(item))[Math.floor(Math.random()*(index>=0?parts.length-1:parts.length))]
+ }
+ if(index<parts.length-1)return parts[index+1]
+ if(loop==='list')return parts[0]
+}
+interface Props{
+ t:T; uids:string[]; revision?:Revision; jump?:RadioEdit; clearJump:()=>void
+ theater:boolean; onTheater:()=>void; controls:RefObject<Controls|null>; mark:RefObject<(()=>void)|null>
+ onPin:(id:string)=>void; resync:RefObject<(()=>void)|null>; random:RefObject<(()=>void)|null>
+ left:boolean; right:boolean; setLeft:(v:boolean)=>void; setRight:(v:boolean)=>void
+ annotationOpen:boolean; setAnnotation:(v:boolean)=>void; defaultMuted:boolean; canEdit:boolean
+ ffmpeg:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:()=>void; configRevision:number; onSettings:()=>void
+}
+export function Radio(p:Props){
+ const {t,revision,controls}=p
+ const [item,setItem]=useState<Item>()
+ const [pinned,setPinned]=useState<Revision>()
+ const [mode,setMode]=useState<ClockMode>('followClock')
+ const held=useRef<Exclude<ClockMode,'paused'>>('followClock')
+ const serial=useRef(0)
+ const [auto,setAuto]=useState(()=>stored('auto-advance',true))
+ const [loop,setLoop]=useState<Loop>(()=>stored('loop','list'))
+ const [songs,setSongs]=useState(()=>stored('song-only',false))
+ const [category,setCategory]=useState('')
+ const [search,setSearch]=useState('')
+ const [order,setOrder]=useState('newest')
+ const [page,setPage]=useState(1)
+ const [notice,setNotice]=useState('')
+ const [songStarts,setSongStarts]=useState<Record<string,number>>({})
+ const [override,setOverride]=useState<{part:Part;label:string}>()
+ const [loadingOverride,setLoadingOverride]=useState(false)
+ const [annotation,setAnnotation]=useState<{key:string;value:Annotation}>()
+ const video=useRef<HTMLVideoElement>(null)
+ const requested=useRef('')
+ const setClockMode=(v:ClockMode)=>{if(v!=='paused')held.current=v;setMode(v)}
+ const onPlay=(part:Part,offset:number,nextRevision:Revision,nextMode?:ClockMode)=>{
+  setPinned(nextRevision);p.onPin(nextRevision.revision_id)
+  setItem({part,offset,serial:++serial.current})
+  if(nextMode)setClockMode(nextMode)
+ }
+ const align=()=>{
+  if(!revision)return
+  const target=clock(revision)
+  if(target)onPlay(...target,revision,'followClock')
+ }
+ const signature=p.uids.join(',')
+ useEffect(()=>{
+  setItem(undefined);setPinned(undefined);setClockMode('followClock');setCategory('');setPage(1);requested.current=''
+ },[signature])
+ useEffect(()=>{
+  if(!revision)return
+  if(p.jump?.uids.join(',')===signature){
+   onPlay(p.jump.part,0,p.jump.revision,'manualOffset');p.clearJump();return
+  }
+  if(!item&&requested.current!==revision.revision_id){
+   requested.current=revision.revision_id;align()
+  }
+ },[revision,item,p.jump,signature])
+ useEffect(()=>{
+  const resync=()=>{if(document.visibilityState==='visible'&&mode==='followClock')align()}
+  document.addEventListener('visibilitychange',resync)
+  return()=>document.removeEventListener('visibilitychange',resync)
+ },[revision,mode])
+ const part=item?.part
+ const id=part?partId(part):''
+ const fetchSongs=(signal?:AbortSignal)=>{
+  if(!revision)return
+  void api<Record<string,number>>('/radio/song-programs'+query({revision_id:revision.revision_id}),'GET',undefined,signal)
+   .then(v=>{if(!signal?.aborted)setSongStarts(v)}).catch(e=>{if(!signal?.aborted)setNotice(errorText(e,t))})
+ }
+ useEffect(()=>{
+  if(!songs)return
+  const controller=new AbortController()
+  fetchSongs(controller.signal)
+  return()=>controller.abort()
+ },[songs,revision?.revision_id])
+ const annotationPath=part?'/annotations/'+id+query({uid:part.uid}):''
+ useEffect(()=>{
+  if(!annotationPath)return
+  const c=new AbortController()
+  void api<Annotation>(annotationPath,'GET',undefined,c.signal).then(value=>{
+   if(!c.signal.aborted)setAnnotation({key:annotationPath,value})
+  }).catch(e=>{if(!c.signal.aborted)setNotice(errorText(e,t))})
+  return()=>c.abort()
+ },[annotationPath])
+ const marks=annotation?.key===annotationPath?annotation?.value:undefined
+ const chapters=marks?.chapters||[]
+ const songIntervals=chapters.filter(c=>c.kind==='song')
+ const songOffset=(item:Item)=>{
+  const position=item.offset*1000
+  if(songIntervals.some(c=>c.start_ms<=position&&position<c.end_ms))return item.offset
+  return (songIntervals.find(c=>c.start_ms>position)||songIntervals[0])?.start_ms/1000
+ }
+ const changeSongs=()=>{
+  if(item&&video.current?.readyState)setItem({...item,offset:video.current.currentTime,serial:++serial.current})
+  setSongs(!songs);save('song-only',!songs)
+ }
+ const source=(signal:AbortSignal,qn:number,preferMSE:number)=>{
+  if(!part)return Promise.reject(new Error('program_unavailable'))
+  return api<Plan>('/radio/playplan'+query({uid:part.uid,part_id:id,revision_id:pinned?.revision_id||'',qn,mse:preferMSE}),'GET',undefined,signal)
+ }
+ const nextSong=(manual=false)=>{
+  if(!item||!revision)return
+  const pool=revision.parts
+  const index=pool.findIndex(p=>partId(p)===id)
+  const ordered=loop==='list'?[...pool.slice(index+1),...pool.slice(0,index+1)]:pool.slice(index+1)
+  const eligible=(loop==='random'?pool.filter(p=>partId(p)!==id):ordered).filter(p=>songStarts[partId(p)]!==undefined)
+  const next=loop==='random'?eligible[Math.floor(Math.random()*eligible.length)]:eligible[0]
+  if(next&&(auto||manual)){onPlay(next,songStarts[partId(next)]/1000,revision,'manualOffset');return}
+  video.current?.pause();setClockMode('paused')
+ }
+
+ const filters=useMemo(()=>{
+  const counts=new Map<string,number>()
+  for(const part of revision?.parts||[])counts.set(part.category,(counts.get(part.category)||0)+1)
+  return Array.from(counts).filter(([k])=>k).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
+ },[revision])
+ const catalog=useMemo(()=>[...(revision?.parts||[])].filter(c=>(!category||c.category===category)&&
+  (c.title+' '+new Date(c.published_at*1000).toISOString().slice(0,10)).toLowerCase().includes(search.toLowerCase()))
+  .sort((a,b)=>order==='activity'?b.activity-a.activity:order==='oldest'?a.published_at-b.published_at:b.published_at-a.published_at),[revision,category,search,order])
+ useEffect(()=>setPage(1),[category,search,order])
+ const random=async()=>{
+  try{
+   const choice=await api<Part>('/radio/random','POST',{uids:p.uids,exclude:id,category,query:search})
+   if(revision)onPlay(choice,0,revision,'manualOffset')
+  }catch(e){setNotice(errorText(e,t))}
+ }
+ useEffect(()=>{
+  p.resync.current=align;p.random.current=()=>void random()
+  return()=>{p.resync.current=null;p.random.current=null}
+ })
+ const advance=()=>{
+  if(!item||!revision)return
+  if(songs){
+   if(loop==='single'&&songIntervals[0]){onPlay(item.part,songIntervals[0].start_ms/1000,revision,'manualOffset');return}
+   nextSong()
+   return
+  }
+  if(mode==='followClock'&&loop==='list'&&auto){
+   const target=clock(revision)
+   if(target&&partId(target[0])!==id){onPlay(...target,revision);return}
+  }
+  const next=nextItem(revision.parts,item.part,loop,auto)
+  if(next){onPlay(next,0,revision,loop==='single'||loop==='random'?'manualOffset':undefined);return}
+  setClockMode('paused')
+  video.current?.pause()
+ }
+ const timeChanged=(sec:number)=>{
+  const v=video.current
+  if(!v||v.paused||v.seeking)return
+  const pos=Math.round(sec*1000)
+  if(songs&&songIntervals.length){
+   if(songIntervals.some(c=>c.start_ms<=pos&&pos<c.end_ms))return
+   const next=songIntervals.find(c=>c.start_ms>pos)
+   if(next){v.currentTime=next.start_ms/1000;return}
+   if(loop==='single'){v.currentTime=songIntervals[0].start_ms/1000;return}
+   advance();return
+  }
+  if(p.skip){
+   const interval=chapters.find(c=>c.kind==='idle'&&c.start_ms<=pos&&pos<c.end_ms)
+   if(interval)v.currentTime=interval.end_ms/1000
+  }
+ }
+ const upcoming=(()=>{
+  if(!pinned||!part)return []
+  const i=pinned.parts.findIndex(c=>partId(c)===id)
+  return [...pinned.parts.slice(i+1),...pinned.parts.slice(0,i)].slice(0,12)
+ })()
+ const chaptersRail=<section className="rail-panel">
+  <div className="section-title"><h2><BookOpen size={18}/>{t('chapters')}</h2><button className="icon" aria-label={t('close')} onClick={()=>p.setLeft(false)}><ChevronLeft size={19}/></button></div>
+  {songs&&!songIntervals.length&&<p className="subtle">{t('noSongs')}</p>}
+  <div className="queue">
+   {!chapters.length&&<p className="subtle">{t('noChapters')}</p>}
+   {chapters.map(c=><button className="queue-row" key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>
+    <time>{timestamp(c.start_ms/1000)}</time><span>{c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></span>
+   </button>)}
+  </div>
+ </section>
+ const queue=<section className="rail-panel">
+  <div className="section-title"><h2><ListMusic size={18}/>{t('upcoming')}</h2><button className="icon" aria-label={t('close')} onClick={()=>p.setRight(false)}><ChevronRight size={19}/></button></div>
+  <div className="queue">
+   {upcoming.map((c,i)=><button className="queue-row" key={partId(c)} onClick={()=>pinned&&onPlay(c,0,pinned,'manualOffset')}>
+    <span className="queue-index">{String(i+1).padStart(2,'0')}</span><span>{c.title}<small>{c.category} · {timestamp(c.duration_sec)}</small></span>
+   </button>)}
+  </div>
+ </section>
+ return <main className={'workbench '+(p.theater?'theater':'')}>
+  {!p.theater&&<div className="workspace-head"><div><p className="kicker"><AudioLines size={17}/> {t('radio')}</p><h1>{part?.title||t('radio')}</h1></div>
+   <div className="button-row"><button onClick={p.onRefresh} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button><button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button></div>
+  </div>}
+  {p.uids.length>1&&<p className="notice">{t('blended')} · {p.uids.length} {t('channels')}</p>}
+  {notice&&<p className="notice" role="status">{notice}<button className="quiet" onClick={()=>setNotice('')}>{t('close')}</button></p>}
+  {!part&&<Empty title={t('empty')} detail={t('emptyDetail')}>{p.canEdit&&<button onClick={p.onRefresh}>{t('refresh')}</button>}</Empty>}
+  {part&&item&&<div className={'stage-grid '+(p.theater&&p.left?'has-left ':'')+(p.right?'has-right':'')}>
+   {p.theater&&p.left&&chaptersRail}
+   <div className="stage-main">
+    <Player t={t} heading={part.title} subtitle={t(mode==='followClock'?'onAir':mode==='paused'?'paused':'manual')}
+     theater={p.theater} onTheater={p.onTheater} controls={controls} video={video} defaultMuted={p.defaultMuted}
+     source={!songs||songIntervals.length?{key:String(item.serial)+':'+songs,offset:songs?songOffset(item):item.offset,load:async(signal,qn)=>{
+      const prefer=mse()?1:0
+      try{return await source(signal,qn,prefer)}
+      catch(e){if(!prefer||signal.aborted)throw e;return source(signal,qn,0)}
+     }}:undefined}
+     progressive={(signal,qn)=>source(signal,qn,0)}
+     offline={songs&&marks&&!songIntervals.length?t('noSongs'):undefined}
+     onTime={timeChanged} onEnded={advance} onScrub={()=>setClockMode('manualOffset')} onPause={value=>setClockMode(value?'paused':held.current)}
+     auto={auto} setAuto={value=>{setAuto(value);save('auto-advance',value)}} loop={loop} setLoop={value=>{setLoop(value);save('loop',value)}}/>
+    <div className="stage-actions button-row">
+     <button onClick={()=>void random()}><Shuffle size={17}/>{t('random')}</button>
+     <button onClick={()=>p.setAnnotation(!p.annotationOpen)} aria-expanded={p.annotationOpen}><BookOpen size={17}/>{t('annotations')}</button>
+     <button aria-pressed={p.skip} disabled={!p.canEdit} onClick={()=>p.onSkip(!p.skip)}>{t('silence')}</button>
+     <button aria-pressed={songs} onClick={changeSongs}>{t('songs')}</button>
+     {p.theater&&!p.left&&<button onClick={()=>p.setLeft(true)}>{t('chapters')}</button>}
+     {!p.right&&<button onClick={()=>p.setRight(true)}><PanelRight size={17}/>{t('upcoming')}</button>}
+    </div>
+    {!p.theater&&chapters.length>0&&<div className="chip-row">{chapters.map(c=><button key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>{timestamp(c.start_ms/1000)} · {c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></button>)}</div>}
+    {songs&&marks&&!songIntervals.length&&<button onClick={()=>nextSong(true)} disabled={!Object.keys(songStarts).length}>{t('nextSong')}</button>}
+    {p.annotationOpen&&marks&&<Annotations key={annotationPath} path={annotationPath} media={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} set={marks}
+     setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} t={t} canEdit={p.canEdit} ffmpeg={p.ffmpeg}/>}
+   </div>
+   {p.right&&queue}
+  </div>}
+  {!p.theater&&!!catalog.length||!p.theater&&!!revision?.parts.length?<section className="surface catalog">
+   <div className="section-title"><h2>{t('catalog')}</h2><span className="counter">{catalog.length}</span></div>
+   <div className="chip-row"><button aria-pressed={!category} onClick={()=>setCategory('')}>{t('all')}</button>{filters.map(([label,n])=><button aria-pressed={category===label} key={label} onClick={()=>setCategory(label)}>{label} <small>{n}</small></button>)}</div>
+   <div className="button-row filters">
+    <input aria-label={t('search')} placeholder={t('search')} value={search} onChange={e=>setSearch(e.target.value)}/>
+    <select value={order} aria-label={t('order')} onChange={e=>setOrder(e.target.value)}>{(['newest','oldest','activity'] as const).map(o=><option key={o} value={o}>{t(o)}</option>)}</select>
+   </div>
+   <div className="table-scroll"><table><thead><tr><th>{t('title')}</th><th>{t('category')}</th><th>{t('duration')}</th><th>{t('play')}</th></tr></thead>
+    <tbody>{catalog.slice((page-1)*20,page*20).map(c=><tr key={partId(c)}><td>{c.title}</td><td>{c.category}
+     {p.canEdit&&<button className="quiet" onClick={()=>setOverride({part:c,label:c.category})}>{t('categoryOverride')}</button>}</td><td className="time-code">{timestamp(c.duration_sec)}</td><td><button onClick={()=>revision&&onPlay(c,0,revision,'manualOffset')}>{t('play')}</button></td></tr>)}</tbody></table></div>
+   {catalog.length>20&&<div className="button-row"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>{t('previous')}</button><span>{page} / {Math.ceil(catalog.length/20)}</span><button disabled={page*20>=catalog.length} onClick={()=>setPage(n=>n+1)}>{t('next')}</button></div>}
+  </section>:null}
+  {override&&<Modal title={t('categoryOverride')} t={t} onClose={()=>setOverride(undefined)}>
+   <p>{override.part.title}</p>
+   <form className="fields" onSubmit={e=>{
+    e.preventDefault();setLoadingOverride(true)
+    void api('/radio/category-override','PATCH',{uid:override.part.uid,part_id:partId(override.part),category:override.label,expected_revision:p.configRevision})
+     .then(()=>{p.onSettings();setOverride(undefined)}).catch(e=>setNotice(errorText(e,t))).finally(()=>setLoadingOverride(false))
+   }}>
+    <label>{t('category')}<input value={override.label} maxLength={128} onChange={e=>setOverride({...override,label:e.target.value})}/></label>
+    <button className="primary" disabled={loadingOverride}>{t('save')}</button>
+    {notice&&<p role="alert">{notice}</p>}
+   </form>
+  </Modal>}
+ </main>
+}
