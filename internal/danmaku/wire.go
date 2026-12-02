@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -141,7 +142,24 @@ func text(v any) string {
 	}
 	return ""
 }
-func number(v any) int64 { n, _ := strconv.ParseInt(text(v), 10, 64); return n }
+func number(v any) int64 {
+	raw := strings.TrimSpace(text(v))
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n
+	}
+	f, ok := v.(float64)
+	if !ok {
+		var err error
+		f, err = strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return 0
+		}
+	}
+	if f >= -0x1p63 && f < 0x1p63 && math.Trunc(f) == f {
+		return int64(f)
+	}
+	return 0
+}
 func image(raw string) string {
 	u, err := url.Parse(raw)
 	if err == nil && u.Scheme == "https" && u.User == nil && strings.HasSuffix(strings.ToLower(u.Hostname()), ".hdslb.com") {

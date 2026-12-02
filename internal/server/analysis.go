@@ -150,11 +150,15 @@ func (s *Server) analysisLatest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := s.jobs.Latest(ref)
+	if errors.Is(err, os.ErrNotExist) {
+		write(w, 200, map[string]any{"found": false, "run": nil})
+		return
+	}
 	if err != nil {
 		sendError(w, err)
 		return
 	}
-	write(w, 200, value)
+	write(w, 200, map[string]any{"found": true, "run": value})
 }
 func (s *Server) analysisRefusion(w http.ResponseWriter, r *http.Request) {
 	var request segments.Request

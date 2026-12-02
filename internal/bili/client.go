@@ -351,15 +351,24 @@ func (c *Client) request(ctx context.Context, base, endpoint string, query, form
 	return json.RawMessage("{}"), nil
 }
 func (c *Client) Get(ctx context.Context, base, endpoint string, q url.Values, signed bool, out any) error {
+	return c.getMetadata(ctx, base, endpoint, q, signed, false, out)
+}
+
+func (c *Client) getMetadata(ctx context.Context, base, endpoint string, q url.Values, signed, fresh bool, out any) error {
 	a, err := c.Identity(ctx)
 	if err != nil {
 		return err
 	}
 	key := fmt.Sprintf("%d:%s%s?%s", a.AccountGen, base, endpoint, q.Encode())
-	data, err := c.cached(ctx, key, func() (json.RawMessage, time.Duration, error) {
-		data, err := c.request(ctx, base, endpoint, q, nil, signed, false, false, a)
-		return data, 3 * time.Second, err
-	})
+	var data json.RawMessage
+	if fresh {
+		data, err = c.request(ctx, base, endpoint, q, nil, signed, false, false, a)
+	} else {
+		data, err = c.cached(ctx, key, func() (json.RawMessage, time.Duration, error) {
+			data, err := c.request(ctx, base, endpoint, q, nil, signed, false, false, a)
+			return data, 3 * time.Second, err
+		})
+	}
 	if err != nil {
 		return err
 	}

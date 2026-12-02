@@ -1,8 +1,12 @@
 FROM node:26-bookworm-slim AS frontend
 WORKDIR /app/web
-RUN npm install -g pnpm@10.0.0
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --global --add url."https://github.com/".insteadOf "git@github.com:" \
+    && git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/" \
+    && npm install -g pnpm@10.0.0
 COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN GIT_SSH_COMMAND=false pnpm install --frozen-lockfile
 COPY web/ ./
 ARG BUILD_TIME=development
 ENV ECHOCAST_BUILD_TIME=$BUILD_TIME

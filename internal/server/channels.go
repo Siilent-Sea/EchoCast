@@ -332,7 +332,7 @@ func (s *Server) addChannel(w http.ResponseWriter, r *http.Request) {
 		sendError(w, err)
 		return
 	}
-	s.startRefresh(c)
+	s.startRefresh(c, false)
 	write(w, 201, map[string]any{"channel": s.channelJSON(c), "revision": settings.Revision})
 }
 func (s *Server) addChannels(revision uint64, items []bili.Channel) (Settings, error) {
@@ -412,7 +412,7 @@ func (s *Server) editChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if updated.UID != "" && p.Source != nil {
-		s.startRefresh(updated)
+		s.startRefresh(updated, false)
 	}
 	write(w, 200, map[string]any{"revision": cfg.Revision})
 }
@@ -510,35 +510,53 @@ func (s *Server) catalog(ch bili.Channel) (catalog, bool) {
 	var c catalog
 	return c, err == nil && json.Unmarshal(data, &c) == nil && c.Source == ch.Source && c.Generation == s.Bili.Generation()
 }
-func (s *Server) startRefresh(ch bili.Channel) bool {
+
+type catalogRefresh struct {
+	fresh       bool
+	queuedFresh bool
+}
+
+func (s *Server) startRefresh(ch bili.Channel, fresh bool) bool {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	if s.closed.Load() || s.refreshing[ch.UID] {
+	if s.closed.Load() {
 		return false
 	}
-	s.refreshing[ch.UID] = true
+	if active := s.refreshing[ch.UID]; active != nil {
+		active.queuedFresh = active.queuedFresh || fresh && !active.fresh
+		return false
+	}
+	s.launchRefreshLocked(ch, fresh)
+	return true
+}
+
+func (s *Server) launchRefreshLocked(ch bili.Channel, fresh bool) {
+	task := &catalogRefresh{fresh: fresh}
+	s.refreshing[ch.UID] = task
 	s.refreshResult[ch.UID] = "running"
 	s.lastRefresh[ch.UID] = time.Now()
 	goGeneration := s.Bili.Generation()
 	s.tasks.Go(func() {
 		status := "superseded"
 		defer func() {
+			current, ok := s.channel(ch.UID)
 			s.refreshMu.Lock()
+			if ok && !s.closed.Load() && (task.queuedFresh || current.Source != ch.Source || goGeneration != s.Bili.Generation()) {
+				s.launchRefreshLocked(current, fresh || task.queuedFresh)
+				s.refreshMu.Unlock()
+				return
+			}
 			delete(s.refreshing, ch.UID)
 			s.refreshResult[ch.UID] = status
 			s.refreshMu.Unlock()
 			s.events.publish("catalog", map[string]string{"uid": ch.UID, "state": status})
-			current, ok := s.channel(ch.UID)
-			if ok && (current.Source != ch.Source || goGeneration != s.Bili.Generation()) {
-				s.startRefresh(current)
-			}
 		}()
 		if s.Bili.Generation() != goGeneration {
 			return
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 40*time.Minute)
 		defer cancel()
-		parts, err := s.Bili.Catalog(ctx, ch, s.cfg.DataDir)
+		parts, err := s.Bili.Catalog(ctx, ch, s.cfg.DataDir, fresh)
 		current, ok := s.channel(ch.UID)
 		if !ok || current.Source != ch.Source || goGeneration != s.Bili.Generation() {
 			return
@@ -557,14 +575,14 @@ func (s *Server) startRefresh(ch bili.Channel) bool {
 			}
 		}
 	})
-	return true
 }
+
 func (s *Server) maybeRefresh(ch bili.Channel) {
 	s.refreshMu.Lock()
 	last := s.lastRefresh[ch.UID]
 	s.refreshMu.Unlock()
 	if time.Since(last) > time.Minute {
-		s.startRefresh(ch)
+		s.startRefresh(ch, false)
 	}
 }
 func (s *Server) channel(uid string) (bili.Channel, bool) {
@@ -594,8 +612,36 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"state": state})
 		return
 	}
-	write(w, 202, map[string]bool{"started": s.startRefresh(c)})
+	write(w, 202, map[string]bool{"started": s.startRefresh(c, r.URL.Query().Get("fresh") == "1")})
 }
+
+type replayUpload struct {
+	Title     string `json:"title"`
+	Published int64  `json:"published_at"`
+	Link      string `json:"link"`
+}
+
+func (s *Server) latestReplay(w http.ResponseWriter, r *http.Request) {
+	channel, ok := s.channel(r.PathValue("uid"))
+	if !ok {
+		problem(w, 404, "channel_not_found")
+		return
+	}
+	var latest *replayUpload
+	if catalog, ok := s.catalog(channel); ok {
+		for _, part := range catalog.Parts {
+			ref := segments.MediaRef{Kind: "bilibili", UID: channel.UID, BVID: part.BVID, CID: part.CID}
+			if !ref.Valid() || part.Published <= 0 || (latest != nil && part.Published <= latest.Published) {
+				continue
+			}
+			latest = &replayUpload{part.Title, part.Published, "https://www.bilibili.com/video/" + part.BVID}
+		}
+	} else {
+		s.maybeRefresh(channel)
+	}
+	write(w, 200, map[string]any{"replay": latest})
+}
+
 func (s *Server) findPart(uid, key string) (radio.Part, bool) {
 	if c, ok := s.channel(uid); ok {
 		if data, ok := s.catalog(c); ok {

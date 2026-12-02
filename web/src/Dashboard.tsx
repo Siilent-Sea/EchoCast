@@ -10,7 +10,7 @@ import type {ChatEntry} from './Live'
 type Paid=ChatEvent&{read:boolean;yuan:number}
 type Request={id:string;song:string;by:string;state:'pending'|'approved'|'playing'|'played'|'skipped'}
 type Board={
- state:{revision:number;chat:ChatEvent[];superchats:Paid[];gifts:Paid[];entries:ChatEvent[];requests:Request[];gift_gold:number;watched:number;online:number}
+ state:{revision:number;summary:{danmaku:number;superchats:number;paid_gifts:number};chat:ChatEvent[];superchats:Paid[];gifts:Paid[];entries:ChatEvent[];requests:Request[];gift_gold:number;watched:number;online:number}
  title:string;live_status:number;online:number;backfill_unavailable:boolean
 }
 type Ranked={uid:number|string;uname:string;face:string;score:string;guard_level:number}
@@ -24,6 +24,9 @@ function Panel({title,icon,tools,children,footer}:{title:string;icon:ReactNode;t
 export function Dashboard({room,setRoom,channels,auth,t,events}:{room:string;setRoom:(v:string)=>void;channels:Channel[];auth:Status;t:T;events:ChatEntry[]}){
  const [board,setBoard]=useState<Board>()
  const [notice,setNotice]=useState('')
+ const [roomInput,setRoomInput]=useState('')
+ const [switching,setSwitching]=useState(false)
+ const lookup=useRef<AbortController|null>(null)
  const [chatFilter,setChatFilter]=useState('all')
  const [onlyUnread,setOnlyUnread]=useState(false)
  const [giftFilter,setGiftFilter]=useState('all')
@@ -67,12 +70,42 @@ export function Dashboard({room,setRoom,channels,auth,t,events}:{room:string;set
  }
  const sendQueue=(action:string,id='',title='',by='')=>mutate('/queue',{action,id,song:title,by,expected_revision:state?.revision||0})
  const select=(value:string,change:(v:string)=>void,opts:Key[],label:Key)=><select aria-label={t(label)} value={value} onChange={e=>change(e.target.value)}>{opts.map(k=><option value={k} key={k}>{t(k)}</option>)}</select>
+ useEffect(()=>()=>lookup.current?.abort(),[])
+ const openRoom=async()=>{
+  const value=roomInput.trim()
+  if(!/^[1-9][0-9]{0,19}$/.test(value)||switching)return
+  setNotice('');setSwitching(true)
+  const controller=new AbortController()
+  lookup.current=controller
+  try{
+   const {rooms}=await api<{rooms:{room_id:string}[]}>('/discovery/rooms'+query({source:'room',room_id:value}),'GET',undefined,controller.signal)
+   if(!rooms.length){setNotice(t('noRoom'));return}
+   setRoomInput('')
+   setRoom(rooms[0].room_id)
+  }catch(error){if(!controller.signal.aborted)report(error)}
+  finally{if(!controller.signal.aborted)setSwitching(false)}
+ }
  const roomOptions=channels.filter(c=>c.room_id&&c.room_id!=='0')
  return <main className="workbench">
-  <header className="workspace-head"><div><h1><MessageSquare size={27}/>{t('dashboard')}</h1>{board&&<p className="subtle">{board.title} · {t('online')} {state?.online||board.online} · {t('watched')} {state?.watched||0}</p>}</div>
-   <select aria-label={t('room')} value={room} onChange={e=>setRoom(e.target.value)}>
-    {!room&&<option value="">—</option>}{roomOptions.map(c=><option key={c.uid} value={c.room_id}>{c.alias}</option>)}
-   </select>
+  <header className="workspace-head dashboard-head">
+   <div><h1><MessageSquare size={27}/>{t('dashboard')}</h1>
+    {board&&<p className="subtle">{board.title} · {t('online')} {state?.online||board.online} · {t('watched')} {state?.watched||0}</p>}
+    <div className="dashboard-summary" aria-label={t('dashboard')}>
+     <span className="tag">{t('chat')} <strong>{state?.summary.danmaku.toLocaleString()??'—'}</strong></span>
+     <span className="tag">{t('superchat')} <strong>{state?.summary.superchats.toLocaleString()??'—'}</strong></span>
+     <span className="tag">{t('giftsOnly')} <strong>{state?.summary.paid_gifts.toLocaleString()??'—'}</strong> · ¥{((state?.gift_gold||0)/1000).toFixed(2)}</span>
+    </div>
+   </div>
+   <form className="button-row dashboard-room-switch" onSubmit={event=>{event.preventDefault();void openRoom()}}>
+    <select aria-label={t('room')} value={room} onChange={e=>{lookup.current?.abort();setSwitching(false);setRoom(e.target.value)}}>
+     {!room&&<option value="">—</option>}
+     {room&&!roomOptions.some(c=>c.room_id===room)&&<option value={room}>{t('roomNumber')} {room}</option>}
+     {roomOptions.map(c=><option key={c.uid} value={c.room_id}>{c.alias}</option>)}
+    </select>
+    <input type="text" aria-label={t('roomNumber')} placeholder={t('roomNumber')} autoComplete="off" inputMode="numeric" maxLength={20}
+     value={roomInput} onChange={e=>setRoomInput(e.target.value)}/>
+    <button type="submit" disabled={switching||!/^[1-9][0-9]{0,19}$/.test(roomInput.trim())}>{t('switchRoom')}</button>
+   </form>
   </header>
   {notice&&<p className="notice" role="alert">{notice}<button onClick={()=>setNotice('')}>{t('close')}</button></p>}
   {!room?<Empty title={t('noRoom')}/>:<div className="dashboard-grid">

@@ -1,4 +1,4 @@
-import {test as base,expect} from '@playwright/test'
+import {test as base,expect,type Page} from '@playwright/test'
 import {spawn,execFile,type ChildProcess} from 'node:child_process'
 import {createWriteStream} from 'node:fs'
 import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises'
@@ -132,4 +132,11 @@ export const test=base.extend<{app:Runtime},{upstream:string}>({
   }
  },
 })
+export async function openWorkspace(page:Page,name:string){
+ const navigation=page.getByRole('navigation',{name:'EchoCast',exact:true})
+ await expect(navigation).toBeVisible()
+ const target=navigation.getByRole('button',{name,exact:true})
+ if(!await target.isVisible())await navigation.getByRole('button',{name:'更多',exact:true}).click()
+ await target.click()
+}
 export {expect}

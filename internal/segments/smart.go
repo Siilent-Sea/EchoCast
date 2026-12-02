@@ -76,7 +76,10 @@ func (j *Jobs) readRaw(ref MediaRef) (rawRun, error) {
 func (j *Jobs) latestPath(ref MediaRef) string { return j.repository.runPath(ref, "latest") }
 func (j *Jobs) Latest(ref MediaRef) (AnalysisRun, error) {
 	raw, err := j.readRaw(ref)
-	if err != nil || !raw.Complete {
+	if err != nil {
+		return AnalysisRun{}, err
+	}
+	if !raw.Complete {
 		return AnalysisRun{}, os.ErrNotExist
 	}
 	blob, err := os.ReadFile(j.latestPath(ref))

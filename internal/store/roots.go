@@ -21,13 +21,45 @@ func overlaps(a, b string) bool {
 	relative, err := filepath.Rel(a, b)
 	return err == nil && filepath.IsLocal(relative)
 }
+
+// canonicalPath resolves existing ancestors even when the final path has yet
+// to be created. A dangling symlink itself is never a missing component.
+func canonicalPath(name string) (string, error) {
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return "", err
+	}
+	ancestor := absolute
+	for {
+		resolved, err := filepath.EvalSymlinks(ancestor)
+		if err == nil {
+			suffix, err := filepath.Rel(ancestor, absolute)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(resolved, suffix), nil
+		}
+		parent := filepath.Dir(ancestor)
+		if !errors.Is(err, os.ErrNotExist) || parent == ancestor {
+			return "", err
+		}
+		if _, lstatErr := os.Lstat(ancestor); !errors.Is(lstatErr, os.ErrNotExist) {
+			return "", err
+		}
+		ancestor = parent
+	}
+}
+
 func (g RootGrant) canonical(dataDir string) (string, error) {
-	path, err := filepath.EvalSymlinks(g.Path)
+	if g.Path == "" || dataDir == "" {
+		return "", ErrRoot
+	}
+	path, err := canonicalPath(g.Path)
 	if err != nil {
 		return "", ErrRoot
 	}
-	path, err = filepath.Abs(path)
-	if err != nil || overlaps(path, dataDir) || overlaps(dataDir, path) {
+	data, err := canonicalPath(dataDir)
+	if err != nil || overlaps(path, data) || overlaps(data, path) {
 		return "", ErrRoot
 	}
 	return path, nil
@@ -65,6 +97,16 @@ func validRel(rel string) bool {
 	}
 	return true
 }
+
+func rootedTarget(root *os.Root, rel string) bool {
+	target, err := canonicalPath(filepath.Join(root.Name(), filepath.FromSlash(rel)))
+	if err != nil || !overlaps(root.Name(), target) {
+		return false
+	}
+	relative, err := filepath.Rel(root.Name(), target)
+	return err == nil && validRel(filepath.ToSlash(relative))
+}
+
 func (g RootGrant) Open(dataDir, rel, permission string) (*os.File, error) {
 	if !validRel(rel) || !slices.Contains(g.Permissions, permission) {
 		return nil, ErrRoot
@@ -74,6 +116,9 @@ func (g RootGrant) Open(dataDir, rel, permission string) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
+	if !rootedTarget(root, rel) {
+		return nil, ErrRoot
+	}
 	// Reject symbolic links even when os.Root could safely follow them. This also
 	// keeps aliases for excluded names out of the browser.
 	parts := strings.Split(rel, "/")

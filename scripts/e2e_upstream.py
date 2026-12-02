@@ -159,10 +159,22 @@ class E2EHandler(Handler):
             return self.file(*self.server.assets[path],head=True)
         return self.no_body(404)
 
+    def extra_chat(self, index):
+        if index!=10:
+            return []
+        return [
+            {"cmd":"SUPER_CHAT_MESSAGE","data":{"id":"sc-fixture","uid":"81000999","message":"Fixture SC","price":9}},
+            {"cmd":"SEND_GIFT","data":{"tid":"gift-fixture","uid":"81000999","giftName":"Fixture gift","coin_type":"gold","total_coin":"1000.0","num":1.0}},
+        ]
+
     def do_POST(self):
         if urlsplit(self.path).path=="/msg/send":
             length=int(self.headers.get("Content-Length","0"))
-            self.rfile.read(length)
+            form=parse_qs(self.rfile.read(length).decode())
+            if form.get("dm_type")==["1"]:
+                options=json.loads(form["emoticonOptions"][0])
+                if options["pkg_id"]!=2 or options["pkg_name"]!="房间表情" or options["emoji"]!="回声" or options["url"]!="https://i.hdslb.com/avatar.png" or options["emoticon_unique"]!=form["msg"][0]:
+                    return self.reply(b'{"code":-400}')
             return self.reply(b'{"code":0,"data":{}}')
         self.no_body(404)
 
@@ -233,6 +245,11 @@ class E2EHandler(Handler):
                 streams.append({"protocol_name":name,"format":[{"format_name":format,"codec":[{"codec_name":"avc","current_qn":150,
                      "base_url":resource,"url_info":[{"host":"https://fixture.bilivideo.com","extra":""}]}]}]})
             result={"playurl_info":{"playurl":{"stream":streams}}}
+        elif path=="/xlive/web-ucenter/v2/emoticon/GetEmoticons":
+            def emoji(key,label,perm):
+                return {"emoticon_unique":key,"emoji":label,"url":"https://i.hdslb.com/avatar.png","perm":perm}
+            result={"data":[{"pkg_id":1,"pkg_name":"通用表情","emoticons":[emoji("fixture-general","问候",1)]},
+                            {"pkg_id":2,"pkg_name":"房间表情","emoticons":[emoji("fixture-room","回声",1),emoji("fixture-locked","未解锁",0)]}]}
         elif path=="/xlive/web-room/v1/SuperChat/getMessageList":
             result={"list":[]}
         elif path=="/xlive/general-interface/v1/rank/getOnlineGoldRank":

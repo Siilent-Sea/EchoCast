@@ -6,6 +6,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -71,5 +72,23 @@ func TestInflationBoundAndTruncatedXML(t *testing.T) {
 	events, err := XML(raw.Bytes(), "deflate")
 	if err != nil || len(events) != 1 || events[0].Text != "one & two" || events[0].Position != "1.25,1" {
 		t.Fatalf("XML: %+v %v", events, err)
+	}
+}
+
+func TestIntegerCountersFromDecimalWireNumbers(t *testing.T) {
+	for _, test := range []struct {
+		wire any
+		want int64
+	}{
+		{"123.0", 123}, {json.Number("23.0"), 23}, {float64(27), 27}, {json.Number("1e3"), 1000}, {json.Number("9007199254740993"), 9007199254740993},
+		{"NaN", 0}, {"1.5", 0}, {"9223372036854775808.0", 0},
+	} {
+		if got := number(test.wire); got != test.want {
+			t.Errorf("number(%v)=%d, want %d", test.wire, got, test.want)
+		}
+	}
+	event, ok := JSON([]byte(`{"cmd":"SEND_GIFT","data":{"tid":"gift","uid":"123","num":2.0,"coin_type":"gold","total_coin":"1000.0"}}`))
+	if !ok || event.Count != 2 || event.Coin != 1000 {
+		t.Fatalf("decimal gift: %+v", event)
 	}
 }

@@ -402,25 +402,39 @@ func (c *Client) LivePlan(ctx context.Context, b *media.Broker, room string, qn 
 }
 
 type Emoticon struct {
-	Key       string `json:"emoticon_unique"`
-	Label     string `json:"emoji"`
-	Image     string `json:"url"`
-	Permitted int    `json:"perm"`
+	PackageID   int    `json:"pkg_id"`
+	PackageName string `json:"pkg_name"`
+	ID          int    `json:"emoticon_id,omitempty"`
+	Key         string `json:"emoticon_unique"`
+	Label       string `json:"emoji"`
+	Image       string `json:"url"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	Permitted   int    `json:"perm"`
 }
 
 func (c *Client) Emoticons(ctx context.Context, room string) ([]Emoticon, error) {
 	var data struct {
 		Packages []struct {
+			ID    int        `json:"pkg_id"`
+			Name  string     `json:"pkg_name"`
 			Items []Emoticon `json:"emoticons"`
 		} `json:"data"`
 	}
 	err := c.Get(ctx, Live, "/xlive/web-ucenter/v2/emoticon/GetEmoticons", url.Values{"platform": {"pc"}, "room_id": {room}}, false, &data)
 	out := []Emoticon{}
 	for _, pkg := range data.Packages {
-		out = append(out, pkg.Items...)
+		for _, item := range pkg.Items {
+			if item.Key != "" {
+				item.PackageID, item.PackageName = pkg.ID, pkg.Name
+				out = append(out, item)
+			}
+		}
 	}
 	return out, err
 }
+
+var ErrEmoticonLocked = errors.New("emoticon is unavailable in this room")
 
 type SendLimiter struct {
 	mu   sync.Mutex
@@ -446,9 +460,23 @@ func (c *Client) Send(ctx context.Context, room, message, emoji string) error {
 	}
 	q := url.Values{"roomid": {room}, "msg": {message}, "csrf": {a.CSRF}, "csrf_token": {a.CSRF}, "rnd": {strconv.FormatInt(c.now().Unix(), 10)}, "color": {"16777215"}, "fontsize": {"25"}, "mode": {"1"}, "bubble": {"0"}}
 	if emoji != "" {
+		items, err := c.Emoticons(ctx, room)
+		if err != nil {
+			return err
+		}
+		selected := slices.IndexFunc(items, func(item Emoticon) bool { return item.Key == emoji && item.Permitted == 1 })
+		if selected < 0 {
+			return ErrEmoticonLocked
+		}
+		// The native message is still the unique key. Send the accompanying
+		// metadata from the room's upstream catalog, never from the browser.
+		options, err := json.Marshal(items[selected])
+		if err != nil {
+			return err
+		}
 		q.Set("msg", emoji)
 		q.Set("dm_type", "1")
-		q.Set("emoticonOptions", emoji)
+		q.Set("emoticonOptions", string(options))
 	}
 	_, err := c.request(ctx, Live, "/msg/send", nil, q, false, false, false, a)
 	return err

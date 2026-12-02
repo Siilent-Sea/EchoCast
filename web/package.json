@@ -24,5 +24,10 @@
     "tailwindcss": "4.1.13",
     "typescript": "5.9.2",
     "vite": "7.1.7"
+  },
+  "pnpm": {
+    "overrides": {
+      "mpegts.js@1.8.0>webworkify-webpack": "https://codeload.github.com/xqq/webworkify-webpack/tar.gz/24d1e719b4a6cac37a518b2bb10fe124527ef4ef"
+    }
   }
 }

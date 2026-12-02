@@ -3,6 +3,7 @@ import {ChevronRight, ExternalLink, MessageSquare, Radio, Send, Smile} from 'luc
 import {api,query} from './api'
 import {preferNativeHLS} from './media'
 import {Player,type Controls} from './Player'
+import {EmoticonPicker} from './EmoticonPicker'
 import {Empty,Modal,errorText,save,stored} from './ui'
 import type {Channel,ChatEvent,Emoji,Plan,Room,Status} from './types'
 import type {T} from './i18n'
@@ -50,7 +51,7 @@ export function Live({channel,room,chat,auth,t,right,setRight,theater,onTheater,
   }catch(e){if(mounted.current)report(e)}finally{if(mounted.current)setBusy(false)}
  }
  const loadEmoji=async()=>{
-  setEmoji([])
+  setNotice('')
   try{setEmoji(await api<Emoji[]>('/live/emoticons'+query({room_id:id})))}
   catch(e){setEmoji(null);report(e)}
  }
@@ -121,11 +122,7 @@ export function Live({channel,room,chat,auth,t,right,setRight,theater,onTheater,
     </div>
    </section>}
   </div>}
-  {emoji&&<Modal title={t('emoji')} onClose={()=>setEmoji(null)} t={t}>
-   <div className="emoji-grid">{emoji.map(e=><button title={e.perm===1?e.emoji:'🔒 '+e.emoji} disabled={e.perm!==1||!!remaining||busy} key={e.emoticon_unique} onClick={()=>void sendOnce(e.emoticon_unique)}>
-    {e.url?<img src={e.url} alt={e.emoji}/>:e.emoji}{e.perm!==1&&<span>🔒</span>}
-   </button>)}</div>
-  </Modal>}
+  {emoji&&<EmoticonPicker items={emoji} disabled={disabled||!!remaining||busy} error={notice} t={t} close={()=>setEmoji(null)} send={key=>void sendOnce(key)}/>}
   {popup==='phrases'&&<Modal title={t('phrases')} onClose={()=>setPopup(null)} t={t}>
    <div className="chip-row">{phrases.map(s=><span className="tag" key={s}><button onClick={()=>{setText(s);setPopup(null);queueMicrotask(()=>input.current?.focus())}}>{s}</button>
     <button aria-label={t('remove')} onClick={()=>{const next=phrases.filter(p=>p!==s);setPhrases(next);save('phrases',next)}}>×</button></span>)}</div>

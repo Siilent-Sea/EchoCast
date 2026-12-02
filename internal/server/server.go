@@ -119,7 +119,7 @@ type Server struct {
 	qr                        map[string]qrEntry
 	previews                  map[string]diagnosticPreview
 	refreshMu                 sync.Mutex
-	refreshing                map[string]bool
+	refreshing                map[string]*catalogRefresh
 	lastRefresh               map[string]time.Time
 	refreshResult             map[string]string
 	revisions                 map[string]radio.ScheduleRevision
@@ -154,7 +154,7 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, ctx: ctx, cancel: cancel, settings: settings, files: files, csrf: store.ID(), lanSession: store.ID(), lanCSRF: store.ID(),
-		qr: map[string]qrEntry{}, previews: map[string]diagnosticPreview{}, refreshing: map[string]bool{}, lastRefresh: map[string]time.Time{}, refreshResult: map[string]string{}, revisions: map[string]radio.ScheduleRevision{}, hosts: allowedHosts(cfg)}
+		qr: map[string]qrEntry{}, previews: map[string]diagnosticPreview{}, refreshing: map[string]*catalogRefresh{}, lastRefresh: map[string]time.Time{}, refreshResult: map[string]string{}, revisions: map[string]radio.ScheduleRevision{}, hosts: allowedHosts(cfg)}
 	if err := s.initPlaylists(); err != nil {
 		cancel()
 		return nil, err
@@ -350,6 +350,8 @@ func sendError(w http.ResponseWriter, err error) {
 		problem(w, 429, "cooldown")
 	case errors.Is(err, bili.ErrSendInterval):
 		problem(w, 429, "send_interval")
+	case errors.Is(err, bili.ErrEmoticonLocked):
+		problem(w, 403, "emoticon_locked")
 	case errors.Is(err, bili.ErrLogin):
 		problem(w, 401, "bilibili_login_required")
 	case errors.Is(err, segments.ErrUnavailable):
@@ -404,6 +406,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST "+api+"/channels/batch-import", s.batchImport)
 	m.HandleFunc("POST "+api+"/channels/{uid}/refresh", s.refresh)
 	m.HandleFunc("GET "+api+"/channels/{uid}/refresh", s.refresh)
+	m.HandleFunc("GET "+api+"/channels/{uid}/latest-replay", s.latestReplay)
 	m.HandleFunc("GET "+api+"/radio/schedule", s.schedule)
 	m.HandleFunc("GET "+api+"/radio/epg", s.epg)
 	m.HandleFunc("GET "+api+"/radio/song-programs", s.songPrograms)

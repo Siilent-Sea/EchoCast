@@ -180,9 +180,14 @@ class Handler(BaseHTTPRequestHandler):
             for n in range(60):
                 time.sleep(.12)
                 msg = {"cmd": "DANMU_MSG", "info": [[0, 1, 25, 16777215], f"fixture <tone> & {n}", [81234567,"Fixture",0], []]}
-                ws_write(self.wfile, packet(5, json.dumps(msg).encode()))
+                for row in [msg, *self.extra_chat(n)]:
+                    ws_write(self.wfile, packet(5, json.dumps(row).encode()))
         except (OSError, ValueError, EOFError):
             return
+
+
+    def extra_chat(self, index):
+        return []
 
 
 class Service(base.Service):

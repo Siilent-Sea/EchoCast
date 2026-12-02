@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,14 +61,19 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 		case "/xlive/web-room/v2/index/getRoomPlayInfo":
 			data = `{"playurl_info":{"playurl":{"stream":[{"protocol_name":"http_stream","format":[{"format_name":"flv","codec":[{"codec_name":"avc","current_qn":400,"base_url":"/room.flv","url_info":[{"host":"https://fixture.bilivideo.com","extra":"?token=synthetic"}]}]}]},{"protocol_name":"http_hls","format":[{"format_name":"fmp4","codec":[{"codec_name":"avc","current_qn":400,"base_url":"/room.m3u8","url_info":[{"host":"https://fixture.bilivideo.com","extra":"?token=synthetic"}]}]}]}]}}}`
 		case "/xlive/web-ucenter/v2/emoticon/GetEmoticons":
-			data = `{"data":[{"emoticons":[{"emoticon_unique":"fixture-emoji","emoji":"fixture","url":"https://i.hdslb.com/fixture.png","perm":1},{"emoticon_unique":"fixture-locked","emoji":"locked","perm":0}]}]}`
+			data = `{"data":[{"pkg_id":1,"pkg_name":"General","emoticons":[{"emoticon_id":8,"emoticon_unique":"fixture-emoji","emoji":"fixture","url":"https://i.hdslb.com/fixture.png","perm":1}]},{"pkg_id":2,"pkg_name":"Room","emoticons":[{"emoticon_unique":"fixture-locked","emoji":"locked","perm":0}]}]}`
 		case "/msg/send":
 			sendCalls.Add(1)
 			if r.Method != "POST" || r.Header.Get("Origin") != "https://live.bilibili.com" {
 				t.Error("send did not use live POST")
 			}
-			if err := r.ParseForm(); err != nil || r.Form.Get("dm_type") != "1" || r.Form.Get("csrf") != "synthetic-csrf" || r.Form.Get("emoticonOptions") != "fixture-emoji" {
+			if err := r.ParseForm(); err != nil || r.Form.Get("dm_type") != "1" || r.Form.Get("csrf") != "synthetic-csrf" || r.Form.Get("msg") != "fixture-emoji" {
 				t.Error("send did not carry the verified emoticon and CSRF")
+			}
+			var options bili.Emoticon
+			if err := json.Unmarshal([]byte(r.Form.Get("emoticonOptions")), &options); err != nil || options.PackageID != 1 || options.PackageName != "General" ||
+				options.ID != 8 || options.Key != "fixture-emoji" || options.Label != "fixture" || options.Image != "https://i.hdslb.com/fixture.png" {
+				t.Errorf("incorrect structured emoticon options: %+v (%v)", options, err)
 			}
 			data = `{}`
 		case "/x/series/archives":
@@ -128,7 +134,7 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 		}
 	}
 	list := jsonResponse[[]bili.Emoticon](t, do("GET", "/live/emoticons?room_id=7002", nil), 200)
-	if len(list) != 2 || list[1].Permitted != 0 || !strings.HasPrefix(list[0].Image, "/api/v1/proxy/image/") {
+	if len(list) != 2 || list[0].PackageName != "General" || list[1].PackageID != 2 || list[1].Permitted != 0 || !strings.HasPrefix(list[0].Image, "/api/v1/proxy/image/") {
 		t.Fatal("emoticon data or permission missing")
 	}
 	locked := do("POST", "/live/send", map[string]string{"room_id": "7002", "emoticon": "fixture-locked"})

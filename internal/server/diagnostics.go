@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -13,8 +14,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -195,89 +194,118 @@ type release struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-func versionParts(raw string) ([3]int, bool) {
-	var nums [3]int
-	core, _, _ := strings.Cut(strings.TrimPrefix(raw, "v"), "-")
-	core, _, _ = strings.Cut(core, "+")
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return nums, false
+const releaseHistoryURL = "https://api.github.com/repos/Siilent-Sea/EchoCast/releases"
+
+func readRelease(ctx context.Context, client *http.Client, address string, value any) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return false
 	}
-	for i, v := range parts {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			return nums, false
-		}
-		nums[i] = n
+	req.Header.Set("User-Agent", "EchoCast/"+buildinfo.Version)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	response, err := client.Do(req)
+	if err != nil {
+		return false
 	}
-	return nums, true
+	defer response.Body.Close()
+	return response.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(value) == nil
 }
+
+func readReleaseHistory(ctx context.Context, client *http.Client, current string) []release {
+	const pageSize = 100
+	history := []release{}
+	baseline, baselineOK := updater.Version(current)
+	for page := 1; page <= 5; page++ {
+		var batch []release
+		address := fmt.Sprintf("%s?per_page=%d&page=%d", releaseHistoryURL, pageSize, page)
+		if !readRelease(ctx, client, address, &batch) {
+			break
+		}
+		history = append(history, batch...)
+		if len(batch) < pageSize || (baselineOK && slices.ContainsFunc(batch, func(item release) bool {
+			v, valid := updater.Version(item.Tag)
+			return valid && !item.Draft && !item.Prerelease && slices.Compare(v[:], baseline[:]) <= 0
+		})) {
+			break
+		}
+	}
+	return history
+}
+
+// releaseNotes sorts stable versions, using the signed notes for the install
+// target and limiting unsigned history to strictly older, skipped versions.
+func releaseNotes(current string, history []release, signed *updater.Manifest) []release {
+	baseline, _ := updater.Version(current)
+	type entry struct {
+		version [3]int
+		notes   release
+	}
+	entries := []entry{}
+	seen := map[[3]int]bool{}
+	var latest [3]int
+	if signed != nil {
+		if !signed.Newer(current) {
+			return []release{}
+		}
+		latest, _ = updater.Version(signed.Version)
+		entries = append(entries, entry{latest, release{Version: signed.Version, Notes: strings.Join(signed.Notes, "\n")}})
+		seen[latest] = true
+	}
+	for _, item := range history {
+		if item.Version == "" {
+			item.Version = item.Tag
+		}
+		v, valid := updater.Version(item.Version)
+		if !valid || item.Draft || item.Prerelease || seen[v] || slices.Compare(v[:], baseline[:]) <= 0 ||
+			(signed != nil && slices.Compare(v[:], latest[:]) >= 0) {
+			continue
+		}
+		seen[v] = true
+		entries = append(entries, entry{v, item})
+	}
+	slices.SortStableFunc(entries, func(a, b entry) int { return slices.Compare(b.version[:], a.version[:]) })
+	output := make([]release, 0, len(entries))
+	for _, e := range entries {
+		item := e.notes
+		item.Notes = strings.TrimSpace(item.Notes)
+		if text := []rune(item.Notes); len(text) > 4000 {
+			item.Notes = string(text[:4000])
+		}
+		output = append(output, item)
+	}
+	return output
+}
+
 func (s *Server) updates(w http.ResponseWriter, r *http.Request) {
 	verify, cancelCheck := context.WithTimeout(r.Context(), 5*time.Second)
 	_, signed, err := s.updater.Check(verify)
 	cancelCheck()
+
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	client := &http.Client{Transport: media.NewTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
 	if err == nil {
 		_, assetErr := signed.Asset(runtime.GOOS, runtime.GOARCH)
 		available := signed.Newer(buildinfo.Version)
 		releases := []release{}
 		if available {
-			releases = append(releases, release{Version: signed.Version, Notes: strings.Join(signed.Notes, "\n")})
+			releases = releaseNotes(buildinfo.Version, readReleaseHistory(ctx, client, buildinfo.Version), &signed)
 		}
 		write(w, 200, map[string]any{"available": available, "releases": releases, "verified_install": available && assetErr == nil && owner(r) && s.cfg.ApplyUpdate != nil,
 			"download_url": releasePage})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	defer cancel()
-	client := &http.Client{Transport: media.NewTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	read := func(address string, v any) bool {
-		req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-		if err != nil {
-			return false
-		}
-		req.Header.Set("User-Agent", "EchoCast/"+buildinfo.Version)
-		resp, err := client.Do(req)
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v) == nil
-	}
-	list := []release{}
-	if !read("https://api.github.com/repos/Siilent-Sea/EchoCast/releases?per_page=20", &list) || len(list) == 0 {
+
+	history := readReleaseHistory(ctx, client, buildinfo.Version)
+	if len(history) == 0 {
 		var fallback release
-		if !read("https://raw.githubusercontent.com/Siilent-Sea/EchoCast/main/version.json", &fallback) {
+		if !readRelease(ctx, client, updater.RawIndexURL, &fallback) {
 			problem(w, 502, "update_check_unavailable")
 			return
 		}
-		list = []release{fallback}
+		history = []release{fallback}
 	}
-	sort.SliceStable(list, func(i, j int) bool {
-		version := func(item release) [3]int {
-			raw := item.Version
-			if raw == "" {
-				raw = item.Tag
-			}
-			n, _ := versionParts(raw)
-			return n
-		}
-		a, b := version(list[i]), version(list[j])
-		return slices.Compare(a[:], b[:]) > 0
-	})
-	current, _ := versionParts(buildinfo.Version)
-	newer := []release{}
-	for _, item := range list {
-		if item.Version == "" {
-			item.Version = item.Tag
-		}
-		n, ok := versionParts(item.Version)
-		if ok && !item.Draft && !item.Prerelease && slices.Compare(n[:], current[:]) > 0 {
-			item.Notes = strings.TrimSpace(item.Notes)
-			if rs := []rune(item.Notes); len(rs) > 4000 {
-				item.Notes = string(rs[:4000])
-			}
-			newer = append(newer, item)
-		}
-	}
+	newer := releaseNotes(buildinfo.Version, history, nil)
 	write(w, 200, map[string]any{"available": len(newer) > 0, "releases": newer, "download_url": releasePage, "issue_url": "https://github.com/Siilent-Sea/EchoCast/issues/new?title=" + url.QueryEscape("EchoCast feedback")})
 }

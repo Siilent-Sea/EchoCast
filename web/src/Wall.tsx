@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ExternalLink, Grip, Maximize, MessageSquare, Minus, Plus, Radio, RefreshCw, Volume2, X} from 'lucide-react'
+import {ExternalLink, Grip, Maximize, MessageSquare, MessageSquareText, Minus, Plus, Radio, RefreshCw, Volume2, X} from 'lucide-react'
 import {api,query} from './api'
 import {Composer} from './M2Chat'
 import {player,preferNativeHLS} from './media'
@@ -10,7 +10,7 @@ import type {Plan,Room,Status,ChatEvent} from './types'
 import type {ChatEntry} from './Live'
 import type {Key,T} from './i18n'
 export type RoomCard={room_id:string;uid:string;name:string;title:string;avatar:string;live:boolean}
-type Tile={room:RoomCard;hidden:boolean;x:number;y:number;w:number;h:number}
+type Tile={room:RoomCard;hidden:boolean;danmaku?:boolean;x:number;y:number;w:number;h:number}
 type Layout='adaptive'|'freeform'|'portrait'|'1'|'2'|'4'|'6'|'9'
 type Feed=Record<string,ChatEntry[]>
 interface Props{
@@ -24,8 +24,8 @@ export function FloatingChat({events}:{events:ChatEvent[]}){
   {e.image?<img src={e.image} alt=""/>:e.text}
  </span>)}</div>
 }
-function LiveTile({tile,active,index,selection,select,focus,selected,hide,chat,t,gen,register,layout,drag,reposition,global}:{
- tile:Tile;active:number;index:number;selection:string;select:(id:string)=>void;focus:()=>void;selected:boolean;hide:()=>void;chat:ChatEvent[];
+function LiveTile({tile,active,index,selection,select,focus,selected,hide,toggleDanmaku,chat,t,gen,register,layout,drag,reposition,global}:{
+ tile:Tile;active:number;index:number;selection:string;select:(id:string)=>void;focus:()=>void;selected:boolean;hide:()=>void;toggleDanmaku:()=>void;chat:ChatEvent[];
  t:T;gen:number;register:(id:string,el:HTMLVideoElement|null)=>void;layout:Layout;drag:(id:string,e:React.DragEvent)=>void;
  reposition:(id:string,e:React.PointerEvent,resize:boolean)=>void;global:number|undefined
 }){
@@ -87,11 +87,12 @@ function LiveTile({tile,active,index,selection,select,focus,selected,hide,chat,t
   style={layout==='freeform'?{left:tile.x+'%',top:tile.y+'%',width:tile.w+'%',height:tile.h+'%'}:undefined}>
   <video ref={video} playsInline muted={selection!==id||volume===0} preload="none" onClick={reconnect}/>
   <div className="wall-tile-label">
+   <button className="icon tile-danmaku" aria-label={t('overlayChat')} title={t('overlayChat')} aria-pressed={tile.danmaku!==false} onClick={toggleDanmaku}><MessageSquareText size={16}/></button>
    <button className="icon wall-grip" aria-label={t('move')} draggable={layout!=='freeform'} onDragStart={e=>drag(id,e)} onPointerDown={e=>{if(layout==='freeform')reposition(id,e,false)}}><Grip size={16}/></button>
    <strong>{tile.room.name||id}</strong><small>{playback.toUpperCase()}</small>
   </div>
-  <FloatingChat events={chat}/>
-  {chat.at(-1)?.type==='room_capacity'&&<span className="tile-cap">{t('chatFull')}</span>}
+  {tile.danmaku!==false&&<FloatingChat events={chat}/>}
+  {tile.danmaku!==false&&chat.at(-1)?.type==='room_capacity'&&<span className="tile-cap">{t('chatFull')}</span>}
   {(!status||error)&&<div className="video-overlay">{error||(statusKnown?t('offline'):t('check'))}</div>}
   <div className="wall-controls">
    <button className="icon" title={t('solo')} aria-label={t('solo')} aria-pressed={selection===id} onClick={()=>{if(volume===0){setVolume(.45);save('wall-volume-'+id,.45)}select(id)}}><Volume2 size={16}/></button>
@@ -293,7 +294,7 @@ export function Wall({cards,setCards,chat,auth,t,focus,setFocus}:Props){
        const id=tile.room.room_id
        return <div className={'tile-slot '+(picked?.room.room_id===id?'is-spotlight':'')} key={id} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();reorder(id)}}>
         <LiveTile tile={tile} index={i} active={shownCount} t={t} gen={auth.account_gen} selection={solo} select={v=>setSolo(k=>k===v?'':v)}
-         focus={()=>setFocus(focus===id?'':id)} selected={focus===id} hide={()=>setTile(id,{hidden:true})} chat={chat[id]||[]} layout={layout}
+         focus={()=>setFocus(focus===id?'':id)} selected={focus===id} hide={()=>setTile(id,{hidden:true})} toggleDanmaku={()=>setTile(id,{danmaku:tile.danmaku===false})} chat={chat[id]||[]} layout={layout}
          register={(id,el)=>{if(el)videos.set(id,el);else videos.delete(id)}} drag={(id,e)=>{dragging.current=id;e.dataTransfer.setData('text/plain',id)}}
          reposition={move} global={global}/>
        </div>

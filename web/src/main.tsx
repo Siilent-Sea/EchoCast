@@ -1,11 +1,12 @@
 import {StrictMode,useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createPortal} from 'react-dom'
-import {Activity, ChartNoAxesCombined, HardDrive, LayoutGrid, ListMusic, MessageSquare, CalendarDays, ChevronDown, CircleHelp, Ellipsis, Globe2, Moon, Radio as RadioIcon, ScanLine, Settings as SettingsIcon, Sun, Waves} from 'lucide-react'
+import {Activity, ChevronDown, CircleHelp, Ellipsis, Globe2, Moon, ScanLine, Sun} from 'lucide-react'
 import {api,APIError,query,status as loadStatus} from './api'
 import {translator,type Locale,type T} from './i18n'
 import {useEvents} from './events'
 import {Guide} from './Guide'
+import {WorkspaceNav} from './WorkspaceNav'
 import {Playlist} from './Playlist'
 import {Wall,type Tile} from './Wall'
 import {Dashboard} from './Dashboard'
@@ -27,7 +28,6 @@ type Overlay='add'|'qr'|'local'|'diagnostics'|'update'|'shortcutHelp'|null
 const hashView=()=>views.find(v=>'#'+v===location.hash)
 const pairAtLoad=new URLSearchParams(location.hash.slice(1)).get('pair')||''
 if(pairAtLoad)history.replaceState(null,'',location.pathname+location.search)
-const icons={radio:Waves,live:RadioIcon,epg:CalendarDays,settings:SettingsIcon,about:CircleHelp,playlist:ListMusic,wall:LayoutGrid,dashboard:MessageSquare,recorder:HardDrive,social:Activity,insights:ChartNoAxesCombined}
 
 function Switcher({channels,active,mode,liveByUID,t,onPick,onBrowse,open,setOpen}:{
  channels:Channel[];active:string[];mode:Config['switcher'];liveByUID:Record<string,boolean>;t:T;onPick:(uid:string,isolate:boolean)=>void;
@@ -120,7 +120,6 @@ function App(){
  const reloadSequence=useRef(0)
  const updateChecked=useRef(false)
  const header=useRef<HTMLElement>(null)
- const nav=useRef<HTMLElement>(null)
  const controls=useRef<Controls|null>(null)
  const mark=useRef<(()=>void)|null>(null)
  const resync=useRef<(()=>void)|null>(null)
@@ -198,7 +197,6 @@ function App(){
   document.documentElement.style.setProperty('--accent',channel?(theme==='dark'?channel.dark_accent:channel.light_accent):(theme==='dark'?'#53ddc2':'#126c5e'))
  },[theme,channel?.uid,channel?.dark_accent,channel?.light_accent])
  useEffect(()=>{document.documentElement.lang=locale;localStorage.setItem('echocast-locale',locale)},[locale])
- useEffect(()=>{nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'nearest'})},[screen,ready])
  useEffect(()=>{document.title=screen==='onboarding'?'EchoCast · '+t('brand'):(channel?.alias||'EchoCast')+' - '+t(screen)},[locale,channel?.alias,screen])
  const signature=uids.join(',')
  useEffect(()=>{
@@ -241,7 +239,7 @@ function App(){
   return()=>{ctl.abort();clearInterval(timer)}
  },[channelSignature,auth?.account_gen])
  const dashboardRoom=chosenRoom||channel?.room_id||''
- const wallTopics=screen==='wall'?wall.filter(tile=>!tile.hidden).map(tile=>(wallFocus===tile.room.room_id?'danmaku:':'overlay:')+tile.room.room_id):[]
+ const wallTopics=screen==='wall'?wall.filter(tile=>!tile.hidden).map(tile=>(wallFocus===tile.room.room_id?'danmaku:':tile.danmaku===false?'room_status:':'overlay:')+tile.room.room_id):[]
  const topics=Array.from(new Set(['catalog','jobs','account','live_status','recorder',...wallTopics,
   ...(liveView?[(chatOpen?'danmaku:':'room_status:')+roomId]:[]),
   ...(screen==='dashboard'&&dashboardRoom&&dashboardRoom!=='0'?['danmaku:'+dashboardRoom]:[]),
@@ -254,7 +252,7 @@ function App(){
  },[topicRooms,screen,dashboardRoom])
  useEvents(Boolean(auth)&&!stopped,topics,event=>{
   if(event.topic==='recorder'){setRecorderChange(n=>n+1);return}
-  if(event.topic.startsWith('overlay:')||event.topic.startsWith('danmaku:')&&(screen==='wall'||screen==='dashboard')){
+  if(screen==='wall'&&(event.topic.startsWith('overlay:')||event.topic.startsWith('room_status:'))||event.topic.startsWith('danmaku:')&&(screen==='wall'||screen==='dashboard')){
    const room=event.topic.split(':')[1]
    const data=event.data as ChatEvent
    const entry={...data,seq:++seq.current}
@@ -292,10 +290,10 @@ function App(){
    if(chatOpen)setChat(v=>[...v.slice(-249),{...data,seq:++seq.current}])
   }
  })
- const refreshCatalog=()=>{
+ const refreshCatalog=(fresh:boolean)=>{
   const targets=[...uids]
   setCatalogPending(targets)
-  void Promise.all(targets.map(uid=>api('/channels/'+uid+'/refresh','POST',{}))).catch(e=>{
+  void Promise.all(targets.map(uid=>api('/channels/'+uid+'/refresh'+query({fresh:fresh?1:0}),'POST',{}))).catch(e=>{
    setCatalogPending(v=>v.filter(x=>!targets.includes(x)));report(e)
   })
  }
@@ -430,10 +428,7 @@ function App(){
    <button className="brand" aria-label="EchoCast" onClick={goWelcome}><Mark/><span><strong>EchoCast</strong><small>{t('brand')}</small></span></button>
    {ready&&channels.length>0&&settings&&<Switcher channels={channels} active={uids} liveByUID={liveByUID} mode={settings.switcher} t={t} onPick={pick}
     onBrowse={goWelcome} open={switchOpen} setOpen={setSwitchOpen}/>}
-   {auth&&ready&&<nav ref={nav} className="tabs" aria-label="EchoCast">{tabs.map(view=>{
-    const Icon=icons[view]
-    return <button key={view} className={screen===view?'current':''} aria-current={screen===view?'page':undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:'nearest',inline:'nearest'})} onClick={()=>navigate(view)}><Icon size={17}/>{t(view)}</button>
-   })}</nav>}
+   {auth&&ready&&<WorkspaceNav views={tabs} screen={screen} navigate={navigate} t={t}/>}
    <div className="flex-spacer"/>
    <div className="utilities">
     {auth&&<span className={'status-pill '+(cooldown?'warn':'')}><i/>{cooldown?t('cooldown')+' '+cooldown+'s':checking?t('check'):t('normal')}</span>}
@@ -473,7 +468,7 @@ function App(){
    {screen==='social'&&<Social channel={channel} auth={auth} t={t} configRevision={settings.revision} reload={()=>void reload().catch(report)}/>}
    {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t}/>}
    {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
-   {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} onClose={()=>setDrawer(false)}/>}
+   {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} catalogVersion={revisionTick} onClose={()=>setDrawer(false)}/>}
    {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} edit={edit} reload={reload}
     onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance}/>}
    {screen==='about'&&<About t={t} capability={capability} revision={epgRevision} channels={channels} onUpdate={()=>void checkUpdate()} onDiagnostics={()=>setOverlay('diagnostics')} stale={stale}/>}

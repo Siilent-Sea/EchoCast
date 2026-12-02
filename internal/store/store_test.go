@@ -119,6 +119,53 @@ func TestRootContainmentAndTemplateComponents(t *testing.T) {
 	}
 }
 
+func TestCanonicalRootAndMissingLeafThroughAliases(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "actual")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(alias, "private", "profile")
+	if err := (RootGrant{Path: real}).Validate(data); !errors.Is(err, ErrRoot) {
+		t.Fatalf("canonical grant overlaps missing profile: %v", err)
+	}
+	resolved, err := canonicalPath(data)
+	canonicalReal, realErr := filepath.EvalSymlinks(real)
+	if err != nil || realErr != nil || resolved != filepath.Join(canonicalReal, "private", "profile") {
+		t.Fatalf("canonical missing suffix: %q (%v)", resolved, err)
+	}
+	external := filepath.Join(dir, "external")
+	if err := os.Mkdir(external, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(real, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	root := RootGrant{Path: alias, Permissions: []string{"create-output"}}
+	separate := filepath.Join(dir, "private-profile")
+	if _, err := root.Output(separate, "escape/new", true); !errors.Is(err, ErrRoot) {
+		t.Fatalf("output path traversed external alias: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(external, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("external directory mutated: %v", err)
+	}
+	if target, err := root.Output(separate, "new/nested", true); err != nil {
+		t.Fatal(err)
+	} else {
+		target.Close()
+	}
+	if err := os.Symlink(filepath.Join(external, "absent"), filepath.Join(real, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canonicalPath(filepath.Join(real, "dangling", "leaf")); err == nil {
+		t.Fatal("accepted dangling symlink as a missing component")
+	}
+}
+
 func TestCredentialsRecoveryDoesNotRestoreLogin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	creds, err := OpenCredentials(path)

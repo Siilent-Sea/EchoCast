@@ -25,7 +25,14 @@ type Request struct {
 	By    string `json:"by"`
 	State string `json:"state"`
 }
+type Summary struct {
+	Danmaku    int64 `json:"danmaku"`
+	SuperChats int64 `json:"superchats"`
+	PaidGifts  int64 `json:"paid_gifts"`
+}
+
 type Snapshot struct {
+	Summary    Summary         `json:"summary"`
 	Revision   uint64          `json:"revision"`
 	Opened     time.Time       `json:"opened_at"`
 	Chat       []danmaku.Event `json:"chat"`
@@ -82,6 +89,7 @@ func (h *Hub) Open(id string, start time.Time) Snapshot {
 			v.Entries = []danmaku.Event{}
 			v.Chat = []danmaku.Event{}
 			v.Gold, v.Online, v.Watched = 0, 0, 0
+			v.Summary = Summary{}
 			v.Opened = time.Now()
 			clear(v.seen)
 			v.seenOrder = nil
@@ -132,16 +140,19 @@ func (v *room) ingest(e danmaku.Event, backfill bool) {
 		if e.ID != "" && !v.fresh("dm:"+e.ID) {
 			return
 		}
+		v.Summary.Danmaku++
 		v.Chat = update(v.Chat, e, 250)
 	case "SUPER_CHAT_MESSAGE":
 		if e.ID == "" || backfill && (v.liveStart == 0 || e.TS < v.liveStart-120) || !v.fresh("sc:"+e.ID) {
 			return
 		}
+		v.Summary.SuperChats++
 		v.SuperChats = update(v.SuperChats, Paid{Event: e, Yuan: float64(e.Coin) / 1000}, 500)
 	case "SEND_GIFT", "SEND_GIFT_V2", "GUARD_BUY":
 		if e.ID == "" || e.Coin <= 0 || !v.fresh("paid:"+e.ID) {
 			return
 		}
+		v.Summary.PaidGifts++
 		v.Gold += e.Coin
 		v.Gifts = update(v.Gifts, Paid{Event: e, Yuan: float64(e.Coin) / 1000}, 500)
 	case "INTERACT_WORD", "INTERACT_WORD_V2":

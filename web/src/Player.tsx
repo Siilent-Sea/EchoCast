@@ -54,6 +54,7 @@ export function Player(p:Props){
   const [time,setTime]=useState(0)
   const [duration,setDuration]=useState(0)
   const [buffer,setBuffer]=useState(0)
+  const [hover,setHover]=useState<number>()
   const [failure,setFailure]=useState(false)
   const [buffering,setBuffering]=useState(false)
   const [veil,setVeil]=useState(false)
@@ -86,7 +87,7 @@ export function Player(p:Props){
     if(!source||!video.current)return
     setFailure(false);setBuffering(false);setLoaded(undefined);setSuppressed(false)
     advance.current=false
-    setTime(offset.current);setBuffer(0)
+    setTime(offset.current);setBuffer(0);setHover(undefined)
     const v=video.current
     return player.attach(v,{
       load:signal=>source.load(signal,quality,serial>0), startPaused:p.startPaused,progressive:p.progressive?signal=>p.progressive!(signal,quality):undefined,offset:offset.current,muted,volume,rate,
@@ -221,8 +222,15 @@ export function Player(p:Props){
     }}><Play size={19}/>{t('enter')}</button>}
     <div className="control-panel">
       {!p.live&&<div className="scrub" ref={rail} tabIndex={0} role="slider" aria-label={t('seekForward')} aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.floor(time)}
+        onPointerMove={e=>{
+          if(e.pointerType==='touch'||!duration)return
+          const bounds=e.currentTarget.getBoundingClientRect()
+          if(bounds.width>0)setHover(Math.max(0,Math.min(1,(e.clientX-bounds.left)/bounds.width)))
+        }}
+        onPointerLeave={()=>setHover(undefined)} onPointerCancel={()=>setHover(undefined)}
         onPointerDown={drag} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();seek(time+(e.key==='ArrowLeft'?-5:5))}}}>
         {spark&&<svg className="energy-spark" viewBox="0 0 1000 32" preserveAspectRatio="none" role="img" aria-label={t('energy')}><path d={spark} vectorEffect="non-scaling-stroke"/></svg>}
+        {hover!==undefined&&duration>0&&<output className="scrub-tooltip" aria-hidden="true" style={{left:'clamp(2rem, '+(hover*100)+'%, calc(100% - 2rem))'}}>{timestamp(hover*duration)}</output>}
         <i style={{width:percent(buffer)+'%'}}/><b style={{width:percent(time)+'%'}}/><span style={{left:percent(time)+'%'}}/>
       </div>}
       <div className="player-controls">

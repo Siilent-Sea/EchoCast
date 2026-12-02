@@ -2,7 +2,7 @@ import {useEffect,useState,type RefObject} from 'react'
 import {BookmarkPlus, ScanLine} from 'lucide-react'
 import {api,APIError,query} from './api'
 import {errorText} from './ui'
-import {timestamp,type AnalysisRun,type Annotation,type Candidate,type Job,type MediaRef} from './types'
+import {timestamp,type AnalysisRun,type Annotation,type Candidate,type Job,type LatestAnalysis,type MediaRef} from './types'
 import type{Key,T} from './i18n'
 
 export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffmpeg,onRun}:{
@@ -41,8 +41,8 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
  useEffect(()=>{
   const id=sessionStorage.getItem(jobStorage)
   const controller=new AbortController()
-  const latest=()=>void api<AnalysisRun>('/segments/latest'+query({media_ref:JSON.stringify(media)}),'GET',undefined,controller.signal)
-   .then(v=>{if(!controller.signal.aborted)setFusion(v)}).catch(()=>{})
+  const latest=()=>void api<LatestAnalysis>('/segments/latest'+query({media_ref:JSON.stringify(media)}),'GET',undefined,controller.signal)
+   .then(v=>{if(!controller.signal.aborted&&v.found)setFusion(v.run)}).catch(()=>{})
   if(!id){latest();return()=>controller.abort()}
   void api<Job>('/segments/jobs/'+id,'GET',undefined,controller.signal).then(result=>{
    if(!controller.signal.aborted)setJob(result)

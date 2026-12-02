@@ -7,7 +7,7 @@ import {mse} from './media'
 import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
-import {partId,timestamp,type Annotation,type AnalysisRun,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
+import {partId,timestamp,type Annotation,type AnalysisRun,type LatestAnalysis,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
 import type {Key,T} from './i18n'
 
 export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
@@ -33,7 +33,7 @@ interface Props{
  resume:RefObject<Map<string,RadioResume>>; onPin:(id:string)=>void; resync:RefObject<(()=>void)|null>; random:RefObject<(()=>void)|null>
  left:boolean; right:boolean; setLeft:(v:boolean)=>void; setRight:(v:boolean)=>void
  annotationOpen:boolean; setAnnotation:(v:boolean)=>void; defaultMuted:boolean; canEdit:boolean
- ffmpeg:boolean; roots:Root[]; exportAvailable:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:()=>void; configRevision:number; onSettings:()=>void
+ ffmpeg:boolean; roots:Root[]; exportAvailable:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:(fresh:boolean)=>void; configRevision:number; onSettings:()=>void
 }
 export function Radio(p:Props){
  const {t,revision,controls}=p
@@ -120,8 +120,8 @@ export function Radio(p:Props){
   if(!part)return
   const controller=new AbortController()
   const media_ref=JSON.stringify({kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid})
-  void api<AnalysisRun>('/segments/latest'+query({media_ref}),'GET',undefined,controller.signal)
-   .then(run=>{if(!controller.signal.aborted)setSignalRun({ref:id,run})}).catch(()=>{})
+  void api<LatestAnalysis>('/segments/latest'+query({media_ref}),'GET',undefined,controller.signal)
+   .then(value=>{if(!controller.signal.aborted)setSignalRun(value.found?{ref:id,run:value.run}:undefined)}).catch(()=>{})
   return()=>controller.abort()
  },[part?.uid,id])
  useEffect(()=>{
@@ -237,11 +237,11 @@ export function Radio(p:Props){
  </section>
  return <main className={'workbench radio-workbench '+(p.theater?'theater':'')}>
   {!p.theater&&<div className="workspace-head"><div>{part&&<p className="kicker"><AudioLines size={17}/> {t('radio')}</p>}<h1 title={part?.title}>{part?.title||t('radio')}</h1></div>
-   <div className="button-row"><button onClick={p.onRefresh} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button><button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button></div>
+   <div className="button-row"><button onClick={()=>p.onRefresh(true)} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button><button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button></div>
   </div>}
   {p.uids.length>1&&<p className="notice">{t('blended')} · {p.uids.length} {t('channels')}</p>}
   {notice&&<p className="notice" role="status">{notice}<button className="quiet" onClick={()=>setNotice('')}>{t('close')}</button></p>}
-  {!part&&<Empty title={t('empty')} detail={t('emptyDetail')}>{p.canEdit&&<button onClick={p.onRefresh}>{t('refresh')}</button>}</Empty>}
+  {!part&&<Empty title={t('empty')} detail={t('emptyDetail')}>{p.canEdit&&<button onClick={()=>p.onRefresh(true)}>{t('refresh')}</button>}</Empty>}
   {part&&item&&<div className={'stage-grid '+(p.theater&&p.left?'has-left ':'')+(p.right?'has-right':'')}>
    {p.theater&&p.left&&chaptersRail}
    <div className="stage-main">

@@ -83,6 +83,8 @@ docker compose up --build
 ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh darwin arm64 dist/release
 ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh windows amd64 dist/release
 ECHOCAST_VERSION=1.0.0 bash scripts/package_release.sh linux amd64 dist/release
+go run ./cmd/echocast-release --checksums-only dist/release
+(cd dist/release && shasum -a 256 -c SHA256SUMS)
 ```
 
 ## Android WebView 接入

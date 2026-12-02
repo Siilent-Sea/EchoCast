@@ -298,8 +298,11 @@ type Detail struct {
 }
 
 func (c *Client) Detail(ctx context.Context, bv string) (Detail, error) {
+	return c.detail(ctx, bv, false)
+}
+func (c *Client) detail(ctx context.Context, bv string, fresh bool) (Detail, error) {
 	var detail Detail
-	err := c.Get(ctx, Main, "/x/web-interface/view", url.Values{"bvid": {bv}}, false, &detail)
+	err := c.getMetadata(ctx, Main, "/x/web-interface/view", url.Values{"bvid": {bv}}, false, fresh, &detail)
 	return detail, err
 }
 
@@ -312,7 +315,7 @@ type Checkpoint struct {
 	Archives   []Archive `json:"archives"`
 }
 
-func (c *Client) Catalog(ctx context.Context, ch Channel, dir string) ([]radio.Part, error) {
+func (c *Client) Catalog(ctx context.Context, ch Channel, dir string, fresh bool) ([]radio.Part, error) {
 	kind, id, _ := strings.Cut(ch.Source, ":")
 	if ch.Source == "" {
 		kind = "space"
@@ -329,10 +332,12 @@ func (c *Client) Catalog(ctx context.Context, ch Channel, dir string) ([]radio.P
 	}
 	checkpointFile := filepath.Join(dir, "cache", "crawl_checkpoints", ch.UID+".json")
 	checkpoint := Checkpoint{Source: ch.Source, Page: 1, At: time.Now().Unix(), Generation: c.Generation()}
-	if blob, err := os.ReadFile(checkpointFile); err == nil {
-		var last Checkpoint
-		if json.Unmarshal(blob, &last) == nil && last.Source == ch.Source && last.Generation == checkpoint.Generation && last.Page > 0 && time.Since(time.Unix(last.At, 0)) < time.Hour {
-			checkpoint = last
+	if !fresh {
+		if blob, err := os.ReadFile(checkpointFile); err == nil {
+			var last Checkpoint
+			if json.Unmarshal(blob, &last) == nil && last.Source == ch.Source && last.Generation == checkpoint.Generation && last.Page > 0 && time.Since(time.Unix(last.At, 0)) < time.Hour {
+				checkpoint = last
+			}
 		}
 	}
 	// Each completed API page is published independently of the final catalog.
@@ -358,7 +363,7 @@ func (c *Client) Catalog(ctx context.Context, ch Channel, dir string) ([]radio.P
 				Count int `json:"count"`
 			} `json:"page"`
 		}
-		if err := c.Get(ctx, Main, endpoint, q, kind == "space", &data); err != nil {
+		if err := c.getMetadata(ctx, Main, endpoint, q, kind == "space", fresh, &data); err != nil {
 			return nil, err
 		}
 		items := data.Archives
@@ -393,7 +398,7 @@ func (c *Client) Catalog(ctx context.Context, ch Channel, dir string) ([]radio.P
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			detail, err := c.Detail(ctx, archive.BV)
+			detail, err := c.detail(ctx, archive.BV, fresh)
 			if err != nil {
 				return err
 			}

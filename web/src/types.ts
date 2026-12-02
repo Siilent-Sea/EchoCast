@@ -25,11 +25,12 @@ export interface Revision {revision_id:string;parts:Part[];activation_epoch:numb
 export interface Plan {plan_id:string;generation:number;container:string;transport:string;seek_model:string;media_handle:string;fallbacks:Plan[];degraded:boolean;quality:number}
 export interface Room {room_id:string;title:string;live_status:number;area_name:string;online:number;watched?:number;popularity?:number}
 export interface ChatEvent {type:string;uid?:string;name?:string;text?:string;image?:string;medal?:string;count?:number;guard?:number;timestamp?:number;id?:string;action?:number;color?:number}
-export interface Emoji {emoticon_unique:string;emoji:string;url:string;perm:number}
+export interface Emoji {pkg_id:number;pkg_name:string;emoticon_id?:number;width?:number;height?:number;emoticon_unique:string;emoji:string;url:string;perm:number}
 export type MediaRef={kind:'bilibili';uid:string;bvid:string;cid:string}|{kind:'local_recording';recording_id:string;fragment_id:string;media_revision:string}
 export interface Candidate {candidate_id:string;start_ms:number;end_ms:number;track:'chapter'|'overlay';kind:string;title:string;source:string;confidence:number;evidence:string[]}
 export interface Annotation {revision:number;chapters:Candidate[];overlays:Candidate[];marks_ms:number[];undo_stack:unknown[]}
 export interface AnalysisRun {run_id:string;missing_inputs:string[];preset_name:string;raw_observations:{silences:{start_ms:number;end_ms:number}[];freezes:{start_ms:number;end_ms:number}[];comments:number[];danmaku_bins_15s:number[]};candidates:Candidate[]}
+export type LatestAnalysis={found:false;run:null}|{found:true;run:AnalysisRun}
 export interface Job {stage?:string; id:string;phase:string;progress:number;error?:string;run?:AnalysisRun}
 export interface Update {verified_install?:boolean;available:boolean;releases:{version:string;body:string}[];download_url:string}
 export const partId = (part:Part) => part.bvid+'_'+part.cid

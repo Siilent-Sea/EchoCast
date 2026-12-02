@@ -1,4 +1,4 @@
-import {test,expect} from './runtime'
+import {test,expect,openWorkspace} from './runtime'
 test('mobile portrait containment and touch targets',async({app,page})=>{
  await app.add()
  await page.setViewportSize({width:390,height:844})
@@ -9,7 +9,7 @@ test('mobile portrait containment and touch targets',async({app,page})=>{
  expect(await overflow()).toBeLessThanOrEqual(0)
  const touch=await page.locator('.topbar .brand').boundingBox()
  expect(touch?.height).toBeGreaterThanOrEqual(40)
- await page.locator('.tabs').getByRole('button',{name:'直播间'}).click()
+ await openWorkspace(page,'直播间')
  const send=page.getByRole('button',{name:'发送',exact:true})
  await expect(send).toBeVisible()
  expect((await send.boundingBox())?.height).toBeGreaterThanOrEqual(40)

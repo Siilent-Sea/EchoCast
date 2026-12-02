@@ -18,6 +18,9 @@ func (g RootGrant) Output(dataDir, rel string, create bool) (*os.Root, error) {
 		return nil, err
 	}
 	defer root.Close()
+	if !rootedTarget(root, rel) {
+		return nil, ErrRoot
+	}
 	if create {
 		if err := root.MkdirAll(rel, 0700); err != nil {
 			return nil, err

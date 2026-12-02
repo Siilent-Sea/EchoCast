@@ -90,24 +90,6 @@ func (s *Server) sendChat(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_danmaku")
 		return
 	}
-	if req.Emoji != "" {
-		items, err := s.Bili.Emoticons(r.Context(), req.Room)
-		if err != nil {
-			sendError(w, err)
-			return
-		}
-		found := false
-		for _, e := range items {
-			if e.Key == req.Emoji && e.Permitted == 1 {
-				found = true
-				break
-			}
-		}
-		if !found {
-			problem(w, 403, "emoticon_locked")
-			return
-		}
-	}
 	if err := s.Bili.Send(r.Context(), req.Room, message, req.Emoji); err != nil {
 		sendError(w, err)
 		return

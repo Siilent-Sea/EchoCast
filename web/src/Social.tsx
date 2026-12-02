@@ -5,6 +5,7 @@ import {Avatar,Empty,Modal,errorText} from './ui'
 import type {Channel,Room,Status} from './types'
 import type {T} from './i18n'
 type Post={id:string;text:string;created_at:string;images:string[];link?:string;reservation?:string}
+type ReplayUpload={title:string;published_at:number;link:string}
 type Feed={posts:Post[];more?:boolean;offset?:string;state?:'visitor'|'logged'}
 export function Social({channel,auth,t,configRevision,reload}:{channel?:Channel;auth:Status;t:T;configRevision:number;reload:()=>void}){
  const [provider,setProvider]=useState('bili')
@@ -73,9 +74,11 @@ export function Social({channel,auth,t,configRevision,reload}:{channel?:Channel;
  </main>
 }
 
-export function StatusDrawer({channel,status,auth,t,onClose}:{channel?:Channel;status?:Room;auth:Status;t:T;onClose:()=>void}){
+export function StatusDrawer({channel,status,auth,t,catalogVersion,onClose}:{channel?:Channel;status?:Room;auth:Status;t:T;catalogVersion:number;onClose:()=>void}){
  const [last,setLast]=useState<Room>()
  const [offline,setOffline]=useState(false)
+ const [replay,setReplay]=useState<ReplayUpload|null>()
+ const [dynamic,setDynamic]=useState<Post|null>()
  useEffect(()=>{if(status)setLast(status)},[status])
  useEffect(()=>{
   if(!channel?.room_id||channel.room_id==='0')return
@@ -87,10 +90,42 @@ export function StatusDrawer({channel,status,auth,t,onClose}:{channel?:Channel;s
   const fallback=setInterval(refresh,30_000)
   return()=>{ctl.abort();clearInterval(fallback)}
  },[channel?.room_id,auth.account_gen])
+ const uid=channel?.uid
+ useEffect(()=>{
+  if(!uid)return
+  const ctl=new AbortController()
+  void api<{replay:ReplayUpload|null}>('/channels/'+uid+'/latest-replay','GET',undefined,ctl.signal)
+   .then(result=>{if(!ctl.signal.aborted)setReplay(result.replay)}).catch(()=>{})
+  return()=>ctl.abort()
+ },[uid,catalogVersion,auth.account_gen])
+ useEffect(()=>{
+  if(!uid)return
+  const ctl=new AbortController()
+  void api<Feed>('/dynamics/'+uid,'GET',undefined,ctl.signal)
+   .then(feed=>{
+    if(!ctl.signal.aborted)setDynamic(feed.posts.reduce<Post|null>((latest,post)=>!latest||post.created_at>latest.created_at?post:latest,null))
+   }).catch(()=>{})
+  return()=>ctl.abort()
+ },[uid,auth.account_gen])
  return <Modal title={channel?.alias||t('live')} t={t} onClose={onClose}>
   {channel&&<div className="profile-row"><Avatar name={channel.alias} url={channel.face} size={50}/><div><strong>{last?.title||channel.alias}</strong><p>{last?last.live_status===1?'LIVE':t('offline'):t('check')}</p></div></div>}
   {last&&<p className="time-code">{t('online')} {last.online.toLocaleString()} · {last.area_name}</p>}
   {offline&&<p role="status">{t('unavailable')}</p>}
   {!!channel?.room_id&&channel.room_id!=='0'&&<a className="button" href={'https://live.bilibili.com/'+channel.room_id} target="_blank" rel="noreferrer">{t('openBili')}</a>}
+  {channel&&<div className="status-updates">
+   <section>
+    <h3>{t('latestReplay')}</h3>
+    {replay?<><a href={replay.link} target="_blank" rel="noreferrer">{replay.title}</a>
+     <time dateTime={new Date(replay.published_at*1000).toISOString()}>{new Date(replay.published_at*1000).toLocaleString()}</time></>:
+     <p className="subtle">{t(replay===null?'noData':'unavailable')}</p>}
+   </section>
+   <section>
+    <h3>{t('latestDynamic')}</h3>
+    {dynamic?<><p className="status-dynamic">{dynamic.text||dynamic.reservation}</p>
+     <time dateTime={dynamic.created_at}>{new Date(dynamic.created_at).toLocaleString()}</time>
+     {dynamic.link&&<a href={dynamic.link} target="_blank" rel="noreferrer">{t('openBili')}</a>}</>:
+     <p className="subtle">{t(dynamic===null?'noData':'unavailable')}</p>}
+   </section>
+  </div>}
  </Modal>
 }

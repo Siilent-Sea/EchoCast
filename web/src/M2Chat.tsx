@@ -1,7 +1,8 @@
 import {useRef,useState} from 'react'
 import {Send,Smile} from 'lucide-react'
 import {api,query} from './api'
-import {Modal,errorText} from './ui'
+import {errorText} from './ui'
+import {EmoticonPicker} from './EmoticonPicker'
 import type {T} from './i18n'
 import type {Emoji,Status} from './types'
 
@@ -30,11 +31,6 @@ export function Composer({room,auth,t}:{room:string;auth:Status;t:T}){
   </form>
   <small>{able?[...text].length+'/30':t('loginRequired')}</small>
   {error&&<p role="alert">{error}</p>}
-  {emojis&&<Modal title={t('emoji')} t={t} onClose={()=>setEmojis(undefined)}>
-   {emojis.length===0&&<p>{t('noData')}</p>}
-   <div className="emoji-grid">{emojis.map(e=><button title={e.emoji} key={e.emoticon_unique} disabled={e.perm!==1||busy} onClick={()=>void send(e.emoticon_unique)}>
-     {e.url?<img src={e.url} alt={e.emoji}/>:e.emoji}{e.perm!==1&&<span>🔒</span>}
-   </button>)}</div>
-  </Modal>}
+  {emojis&&<EmoticonPicker items={emojis} disabled={!able||busy} error={error} t={t} close={()=>setEmojis(undefined)} send={key=>void send(key)}/> }
  </div>
 }

@@ -27,7 +27,13 @@ jobs:
           mkdir -p .smoke-ci/tmp
           echo "TMPDIR=$GITHUB_WORKSPACE/.smoke-ci/tmp" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_BROWSERS_PATH=$GITHUB_WORKSPACE/.smoke-ci/browsers" >> "$GITHUB_ENV"
+      - name: Rewrite GitHub SSH dependency URLs
+        run: |
+          git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+          git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
       - working-directory: web
+        env:
+          GIT_SSH_COMMAND: "false"
         run: pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build && node --test tests/m2.test.mjs
       - run: go vet ./... && go test -race -count=1 ./...
       - run: |
