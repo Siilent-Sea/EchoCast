@@ -37,9 +37,12 @@ func seedShortcuts(doc *store.Document[Settings]) error {
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
-	s.toolsMu.RLock()
-	cap := map[string]any{"active_children": s.ff.Active(), "ffmpeg": s.ffmpegPath != "", "ffprobe": s.ffprobePath != "", "os": runtime.GOOS, "version": buildinfo.Version, "build_time": buildinfo.BuildTime, "tray_available": s.tray.Available(), "tray_active": s.tray.Active()}
-	s.toolsMu.RUnlock()
+	tools := s.mediaTools()
+	cap := map[string]any{"active_children": s.ff.Active(), "ffmpeg": tools.FFmpeg.Path != "", "ffprobe": tools.FFprobe.Path != "",
+		"os": runtime.GOOS, "version": buildinfo.Version, "build_time": buildinfo.BuildTime, "tray_available": s.tray.Available(), "tray_active": s.tray.Active()}
+	if owner(r) {
+		cap["media_tools"] = tools
+	}
 	write(w, 200, cap)
 }
 
@@ -321,7 +324,7 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.FFmpeg != nil || p.FFprobe != nil {
-		s.probeTools(updated)
+		s.probeTools()
 	}
 	if p.Tray != nil {
 		s.tray.Enable(updated.Tray)

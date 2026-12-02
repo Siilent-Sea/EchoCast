@@ -2,7 +2,8 @@ import {useEffect,useState} from 'react'
 import {FolderOpen} from 'lucide-react'
 import {api,query} from './api'
 import {Modal,errorText} from './ui'
-import {timestamp,type Candidate,type MediaRef,type Root} from './types'
+import {MediaTools} from './MediaTools'
+import {timestamp,type Candidate,type Capabilities,type MediaRef,type Root} from './types'
 import type {T} from './i18n'
 
 type Dir={rel:string;entries:{name:string;directory:boolean}[]}
@@ -26,7 +27,7 @@ export function OutputPicker({t,roots,root,setRoot,rel,setRel}:{t:T;roots:Root[]
   {error&&<p role="alert">{error}</p>}
  </div>
 }
-export function Exports({t,roots,refMedia,chapters,time,onClose,initial}:{t:T;roots:Root[];refMedia:MediaRef;chapters:Candidate[];time:number;onClose:()=>void;initial:'clips'|'cover'}){
+export function Exports({t,roots,refMedia,chapters,time,onClose,initial,capability,onToolsInstalled}:{t:T;roots:Root[];refMedia:MediaRef;chapters:Candidate[];time:number;onClose:()=>void;initial:'clips'|'cover';capability?:Capabilities;onToolsInstalled:()=>void}){
  const [tab,setTab]=useState(initial)
  const [root,setRoot]=useState('')
  const [rel,setRel]=useState('.')
@@ -39,12 +40,14 @@ export function Exports({t,roots,refMedia,chapters,time,onClose,initial}:{t:T;ro
  const [outcomes,setOutcomes]=useState<Outcome[]>([])
  const [notice,setNotice]=useState('')
  const [busy,setBusy]=useState(false)
+ const needsTools=!capability?.ffmpeg||tab==='clips'&&!capability.ffprobe
  const run=(work:()=>Promise<void>)=>{
   setNotice('');setBusy(true)
   void work().catch(e=>setNotice(errorText(e,t))).finally(()=>setBusy(false))
  }
  return <Modal title={t(tab==='clips'?'clipExport':'coverExport')} onClose={onClose} t={t}>
   <div className="segmented"><button onClick={()=>setTab('clips')} className={tab==='clips'?'selected':''}>{t('clipExport')}</button><button onClick={()=>setTab('cover')} className={tab==='cover'?'selected':''}>{t('coverExport')}</button></div>
+  {needsTools&&<MediaTools t={t} owner capability={capability} onInstalled={onToolsInstalled} compact/>}
   {tab==='clips'?<>
    <label>{t('fit')} <select value={mode} onChange={e=>setMode(e.target.value as typeof mode)}><option value="fast">{t('keyframes')}</option><option value="accurate">{t('accurate')}</option></select></label>
    <div className="stack export-choices">{chapters.map(c=><div className="button-row" key={c.candidate_id}>
@@ -58,12 +61,12 @@ export function Exports({t,roots,refMedia,chapters,time,onClose,initial}:{t:T;ro
    <div className="button-row">
     <label>{t('start')} <input type="number" min={0} step={.1} value={ms/1000} onChange={e=>{setMS(Math.round(+e.target.value*1000));setPreview(undefined)}}/></label>
     <select value={aspect} aria-label={t('fit')} onChange={e=>{setAspect(e.target.value);setPreview(undefined)}}><option>16:9</option><option>3:4</option></select>
-    <button disabled={busy||ms<0} onClick={()=>run(async()=>setPreview(await api('/export/cover-preview','POST',{media_ref:refMedia,time_ms:ms,aspect})))}>{t('preview')}</button>
+    <button disabled={needsTools||busy||ms<0} onClick={()=>run(async()=>setPreview(await api('/export/cover-preview','POST',{media_ref:refMedia,time_ms:ms,aspect})))}>{t('previewCover')}</button>
    </div>
    {preview&&<><img className="cover-preview" src={preview.src} alt={t('cover')}/><small>{preview.width} × {preview.height}</small><input value={name} aria-label={t('title')} onChange={e=>setName(e.target.value)}/></>}
   </>}
   <OutputPicker t={t} roots={roots} root={root} setRoot={setRoot} rel={rel} setRel={setRel}/>
-  {tab==='clips'?<button className="primary" disabled={busy||!root||!Object.keys(names).length||Object.keys(names).length>12} onClick={()=>run(async()=>{
+  {tab==='clips'?<button className="primary" disabled={needsTools||busy||!root||!Object.keys(names).length||Object.keys(names).length>12} onClick={()=>run(async()=>{
    const result=await api<{outcomes:Outcome[]}>('/export/clips','POST',{media_ref:refMedia,root_id:root,dir_rel:rel,mode,clips:Object.entries(names).map(([candidate_id,name])=>({candidate_id,name}))})
    setOutcomes(result.outcomes)
   })}>{t('clipExport')}</button>:<button className="primary" disabled={busy||!root||!preview} onClick={()=>run(async()=>{

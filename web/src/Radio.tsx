@@ -7,7 +7,7 @@ import {mse} from './media'
 import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
-import {partId,timestamp,type Annotation,type AnalysisRun,type LatestAnalysis,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
+import {partId,timestamp,type Annotation,type Capabilities,type AnalysisRun,type LatestAnalysis,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
 import type {Key,T} from './i18n'
 
 export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
@@ -33,7 +33,7 @@ interface Props{
  resume:RefObject<Map<string,RadioResume>>; onPin:(id:string)=>void; resync:RefObject<(()=>void)|null>; random:RefObject<(()=>void)|null>
  left:boolean; right:boolean; setLeft:(v:boolean)=>void; setRight:(v:boolean)=>void
  annotationOpen:boolean; setAnnotation:(v:boolean)=>void; defaultMuted:boolean; canEdit:boolean
- ffmpeg:boolean; roots:Root[]; exportAvailable:boolean; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:(fresh:boolean)=>void; configRevision:number; onSettings:()=>void
+ capability?:Capabilities; owner:boolean; roots:Root[]; onToolsInstalled:()=>void; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:(fresh:boolean)=>void; configRevision:number; onSettings:()=>void
 }
 export function Radio(p:Props){
  const {t,revision,controls}=p
@@ -261,7 +261,7 @@ export function Radio(p:Props){
      <button onClick={()=>void random()}><Shuffle size={17}/>{t('random')}</button>
      <button onClick={()=>p.setAnnotation(!p.annotationOpen)} aria-expanded={p.annotationOpen}><BookOpen size={17}/>{t('annotations')}</button>
      <button aria-pressed={p.skip} disabled={!p.canEdit} onClick={()=>p.onSkip(!p.skip)}>{t('silence')}</button>
-     {p.exportAvailable&&<><button disabled={!chapters.length} onClick={()=>setExportMode('clips')}>{t('clipExport')}</button><button onClick={()=>setExportMode('cover')}>{t('coverExport')}</button></>}
+     {p.owner&&<><button disabled={!chapters.length&&Boolean(p.capability?.ffmpeg&&p.capability.ffprobe)} onClick={()=>setExportMode('clips')}>{t('clipExport')}</button><button onClick={()=>setExportMode('cover')}>{t('coverExport')}</button></>}
      <button aria-pressed={songs} onClick={changeSongs}>{t('songs')}</button>
      {p.theater&&!p.left&&<button onClick={()=>p.setLeft(true)}>{t('chapters')}</button>}
      {!p.right&&<button onClick={()=>p.setRight(true)}><PanelRight size={17}/>{t('upcoming')}</button>}
@@ -269,7 +269,7 @@ export function Radio(p:Props){
     {!p.theater&&chapters.length>0&&<div className="chip-row">{chapters.map(c=><button key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>{timestamp(c.start_ms/1000)} · {c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></button>)}</div>}
     {songs&&marks&&!songIntervals.length&&<button onClick={()=>nextSong(true)} disabled={!Object.keys(songStarts).length}>{t('nextSong')}</button>}
     {p.annotationOpen&&marks&&<Annotations key={annotationPath} path={annotationPath} media={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} set={marks}
-     setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} onRun={run=>setSignalRun({ref:id,run})} t={t} canEdit={p.canEdit} ffmpeg={p.ffmpeg}/>}
+     setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} onRun={run=>setSignalRun({ref:id,run})} t={t} canEdit={p.canEdit} capability={p.capability} owner={p.owner} onToolsInstalled={p.onToolsInstalled}/>}
    </div>
    {p.right&&queue}
   </div>}
@@ -285,7 +285,7 @@ export function Radio(p:Props){
      {p.canEdit&&<button className="quiet" onClick={()=>setOverride({part:c,label:c.category})}>{t('categoryOverride')}</button>}</td><td className="time-code">{timestamp(c.duration_sec)}</td><td><button onClick={()=>revision&&onPlay(c,0,revision,'manualOffset')}>{t('play')}</button></td></tr>)}</tbody></table></div>
    {catalog.length>20&&<div className="button-row"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>{t('previous')}</button><span>{page} / {Math.ceil(catalog.length/20)}</span><button disabled={page*20>=catalog.length} onClick={()=>setPage(n=>n+1)}>{t('next')}</button></div>}
   </section>:null}
-  {exportMode&&part&&<Exports t={t} roots={p.roots} refMedia={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} chapters={chapters}
+  {exportMode&&part&&<Exports t={t} roots={p.roots} capability={p.capability} onToolsInstalled={p.onToolsInstalled} refMedia={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} chapters={chapters}
    time={Math.round((video.current?.currentTime||0)*1000)} initial={exportMode} onClose={()=>setExportMode(undefined)}/>}
   {override&&<Modal title={t('categoryOverride')} t={t} onClose={()=>setOverride(undefined)}>
    <p>{override.part.title}</p>

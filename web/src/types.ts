@@ -18,7 +18,8 @@ export interface Status {
   owner:boolean; can_control:boolean; csrf:string; logged_in:boolean; insecure_lan:boolean; has_bili_csrf:boolean
   account_gen:number; main_cooldown_sec:number; live_cooldown_sec:number; uid?:string; name?:string; face?:string; vip?:number
 }
-export interface Capabilities {tray_available?:boolean;tray_active?:boolean;ffmpeg:boolean;ffprobe:boolean;os:string;version:string;build_time:string;active_children?:number}
+export interface DetectedTool {path:string;source:'custom'|'managed'|'path'|'missing'}
+export interface Capabilities {media_tools?:{ffmpeg:DetectedTool;ffprobe:DetectedTool};tray_available?:boolean;tray_active?:boolean;ffmpeg:boolean;ffprobe:boolean;os:string;version:string;build_time:string;active_children?:number}
 export interface Part {uid:string;bvid:string;cid:string;title:string;category:string;duration_sec:number;published_at:number;activity:number}
 export type Program=Part&{start_at:number}
 export interface Revision {revision_id:string;parts:Part[];activation_epoch:number;total_cycle_sec:number}

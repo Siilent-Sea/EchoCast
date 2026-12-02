@@ -477,3 +477,13 @@ dialog::backdrop { background: #080d16b6; }
 .status-updates section { border-top:1px solid var(--stroke); padding-top:.65rem; display:grid; gap:.3rem; }
 .status-updates time { color:var(--muted); font-size:.82rem; }
 .status-dynamic { overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow-wrap:anywhere; }
+
+.media-tools { display:grid; gap:.7rem; min-width:0; }
+.media-tools-inline { border:1px solid var(--stroke); border-radius:10px; padding:.75rem; }
+.media-tool-detection { list-style:none; margin:0; padding:0; display:grid; gap:.5rem; }
+.media-tool-detection li { display:flex; gap:.45rem; align-items:center; flex-wrap:wrap; }
+.media-tool-detection code { flex-basis:100%; font-size:.78rem; overflow-wrap:anywhere; }
+.media-tools-mirror { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
+.media-tools-progress { display:grid; gap:.35rem; }
+.media-tools-progress progress { width:100%; accent-color:var(--accent); }
+.media-tools-progress small { font-variant-numeric:tabular-nums; }

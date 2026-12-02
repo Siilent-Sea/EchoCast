@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -38,6 +37,7 @@ import (
 const api = "/api/v1"
 
 type Config struct {
+	toolInstallOptions                                    ffmpeg.InstallOptions
 	PublicURL                                             string
 	OpenConsole                                           func()
 	ApplyUpdate                                           func(string) error
@@ -130,7 +130,9 @@ type Server struct {
 	closed                    atomic.Bool
 	streams                   atomic.Int64
 	toolsMu                   sync.RWMutex
-	ffmpegPath, ffprobePath   string
+	tools                     ffmpeg.Tools
+	toolProbeMu               sync.Mutex
+	installer                 *ffmpeg.Installer
 }
 
 func New(cfg Config, spa fs.FS) (*Server, error) {
@@ -179,7 +181,11 @@ func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Serv
 	s.annotations = segments.NewRepository(cfg.DataDir)
 	s.jobs = segments.NewJobs(ctx, s.ff, s.annotations, s.analysisInput, s.ffPath, func(job segments.Job) { s.events.publish("jobs", job) })
 	s.jobs.Smart(segments.SmartSources{Generation: s.Bili.Generation, Resolve: s.smartTimeline})
-	s.probeTools(settings.Read())
+	s.probeTools()
+	s.installer = ffmpeg.NewInstaller(ctx, cfg.DataDir, s.ff, func() {
+		s.probeTools()
+		s.events.publish("media_tools", nil)
+	}, cfg.toolInstallOptions)
 	s.initializeRecorder()
 	s.initDesktop()
 	s.tasks.Go(s.sampleDaily)
@@ -238,6 +244,7 @@ func (s *Server) Close() {
 	s.events.close()
 	s.tray.Close()
 	s.recorder.Close()
+	s.installer.Close()
 	s.cancel()
 	s.registry.Close()
 	s.Broker.Close()
@@ -250,28 +257,23 @@ func (s *Server) Close() {
 	s.requests.Wait()
 	s.remux.close()
 }
-func (s *Server) ffPath() string { s.toolsMu.RLock(); defer s.toolsMu.RUnlock(); return s.ffmpegPath }
-func (s *Server) probeTools(settings Settings) {
-	probe := func(path, tool string) string {
-		if path == "" {
-			path, _ = exec.LookPath(tool)
-		}
-		if path == "" {
-			return ""
-		}
-		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-		defer cancel()
-		result, err := s.ff.RunProbe(ctx, path, []string{"-version"}, nil)
-		if err != nil || !strings.HasPrefix(result.Stdout, tool+" version") {
-			return ""
-		}
-		return path
-	}
-	a, b := probe(settings.FFmpeg, "ffmpeg"), probe(settings.FFprobe, "ffprobe")
+func (s *Server) mediaTools() ffmpeg.Tools {
+	s.toolsMu.RLock()
+	defer s.toolsMu.RUnlock()
+	return s.tools
+}
+func (s *Server) ffPath() string      { return s.mediaTools().FFmpeg.Path }
+func (s *Server) ffProbePath() string { return s.mediaTools().FFprobe.Path }
+func (s *Server) probeTools() {
+	s.toolProbeMu.Lock()
+	defer s.toolProbeMu.Unlock()
+	settings := s.settings.Read()
+	next := s.ff.Discover(s.ctx, s.cfg.DataDir, settings.FFmpeg, settings.FFprobe)
 	s.toolsMu.Lock()
-	s.ffmpegPath, s.ffprobePath = a, b
+	s.tools = next
 	s.toolsMu.Unlock()
 }
+
 func serveSPA(spa fs.FS, w http.ResponseWriter, r *http.Request) {
 	if (r.Method != "GET" && r.Method != "HEAD") || spa == nil {
 		http.NotFound(w, r)
@@ -388,6 +390,9 @@ func (s *Server) routes(m *http.ServeMux) {
 		go s.cfg.Shutdown()
 	})
 	m.HandleFunc("GET "+api+"/capabilities", s.capabilities)
+	m.HandleFunc("POST "+api+"/ffmpeg/install", s.toolInstall)
+	m.HandleFunc("POST "+api+"/ffmpeg/install/cancel", s.toolInstallCancel)
+	m.HandleFunc("GET "+api+"/ffmpeg/install/status", s.toolInstallStatus)
 	m.HandleFunc("POST "+api+"/desktop/action", s.desktopAction)
 	m.HandleFunc("POST "+api+"/auth/lan-unlock", s.unlock)
 	m.HandleFunc("GET "+api+"/auth/status", s.status)

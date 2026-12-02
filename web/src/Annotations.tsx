@@ -2,13 +2,16 @@ import {useEffect,useState,type RefObject} from 'react'
 import {BookmarkPlus, ScanLine} from 'lucide-react'
 import {api,APIError,query} from './api'
 import {errorText} from './ui'
-import {timestamp,type AnalysisRun,type Annotation,type Candidate,type Job,type LatestAnalysis,type MediaRef} from './types'
+import {MediaTools} from './MediaTools'
+import {timestamp,type AnalysisRun,type Annotation,type Capabilities,type Candidate,type Job,type LatestAnalysis,type MediaRef} from './types'
 import type{Key,T} from './i18n'
 
-export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffmpeg,onRun}:{
+export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,capability,owner,onToolsInstalled,onRun}:{
  path:string;media:MediaRef;set:Annotation;setValue:(v:Annotation)=>void;
- video:RefObject<HTMLVideoElement|null>;markRef:RefObject<(()=>void)|null>;t:T;canEdit:boolean;ffmpeg:boolean;onRun?:(run:AnalysisRun)=>void
+ video:RefObject<HTMLVideoElement|null>;markRef:RefObject<(()=>void)|null>;t:T;canEdit:boolean;capability?:Capabilities;owner:boolean;onToolsInstalled:()=>void;onRun?:(run:AnalysisRun)=>void
 }){
+ const ffmpeg=Boolean(capability?.ffmpeg)
+ const needsTools=!ffmpeg||media.kind==='local_recording'&&!capability?.ffprobe
  const jobStorage="echo-analysis:"+path
  const [draft,setDraft]=useState(set)
  const [job,setJob]=useState<Job>()
@@ -137,7 +140,7 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
   <div className="button-row">
    <select aria-label={t('analysis')} value={preset} onChange={e=>void refuse(e.target.value)}>{(['standard','loose','strict','custom'] as Key[]).map(p=><option key={p} value={p}>{t(p)}</option>)}</select>
    {preset==='custom'&&<><label>dB <input type="number" min={-100} max={-5} value={noise} onChange={e=>setNoise(+e.target.value)}/></label><label>{t('interval')} <input type="number" min={0.25} max={120} step={.25} value={silence} onChange={e=>setSilence(+e.target.value)}/></label></>}
-   <button onClick={()=>void start()} disabled={!canEdit||busy||!ffmpeg||!!active}>{t('analyze')}</button>
+   <button onClick={()=>void start()} disabled={!canEdit||busy||needsTools||!!active}>{t('analyze')}</button>
    {active&&<button onClick={()=>void api('/segments/jobs/'+job.id,'DELETE').catch(report)}>{t('cancel')}</button>}
   </div>
   {preset==='custom'&&<div className="button-row">
@@ -146,7 +149,7 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,ffm
    {run&&<button disabled={busy||!canEdit} onClick={()=>void refuse('custom')}>{t('refuse')}</button>}
   </div>}
   {run?.missing_inputs.length? <p role="status" className="notice">{t('insufficient')} · {run.missing_inputs.join(' / ')}</p>:null}
-  {!ffmpeg&&<p className="subtle">{t('ffmpegMissing')}</p>}
+  {needsTools&&<MediaTools t={t} owner={owner} capability={capability} onInstalled={onToolsInstalled} compact/>}
   {active&&<progress value={job.progress} max={100}/>}
   {job?.phase==='failed'&&<p role="alert">{t('error')}</p>}
   {run?.candidates.length===0&&<p>{t('noCandidates')}</p>}

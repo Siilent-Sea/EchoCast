@@ -22,7 +22,7 @@ work=$(mktemp -d "$out/.pack-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work/tmp"
 mkdir -p "$TMPDIR"
-ld="-X echocast/internal/buildinfo.Version=$version -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME"
+ld="-s -w -X echocast/internal/buildinfo.Version=$version -X echocast/internal/buildinfo.BuildTime=$ECHOCAST_BUILD_TIME"
 if [[ -n "${ECHOCAST_RELEASE_PUBLIC_KEY:-}" ]]; then
     ld="$ld -X echocast/internal/updater.PublicKey=$ECHOCAST_RELEASE_PUBLIC_KEY"
 fi

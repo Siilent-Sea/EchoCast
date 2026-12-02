@@ -197,7 +197,7 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			allowed := map[string]bool{}
 			for _, topic := range topics[:min(len(topics), 18)] {
-				if topic == "jobs" || topic == "live_status" || topic == "catalog" || topic == "recorder" || topic == "account" {
+				if topic == "jobs" || topic == "live_status" || topic == "catalog" || topic == "recorder" || topic == "account" || topic == "media_tools" {
 					allowed[topic] = true
 					continue
 				}

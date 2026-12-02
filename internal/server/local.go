@@ -206,9 +206,7 @@ type localInfo struct {
 }
 
 func (s *Server) probeMedia(ctx context.Context, entry localFile) localInfo {
-	s.toolsMu.RLock()
-	path := s.ffprobePath
-	s.toolsMu.RUnlock()
+	path := s.ffProbePath()
 	if path == "" {
 		return localInfo{}
 	}

@@ -516,8 +516,3 @@ func (s *Server) resolveRoom(ctx context.Context, room string) (bili.Room, error
 	}
 	return info, nil
 }
-func (s *Server) ffProbePath() string {
-	s.toolsMu.RLock()
-	defer s.toolsMu.RUnlock()
-	return s.ffprobePath
-}

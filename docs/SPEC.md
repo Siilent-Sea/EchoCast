@@ -84,7 +84,7 @@ A single composition root in `cmd/echocast` owns the lifecycle of: `store`, `cre
 | Read channels, radio schedule, EPG, live status, dynamics, songlists, brokered media/HLS/WS-FLV handles, `WS /api/v1/ws/events` (read topics) | **Deny (`401`)** | **Allow** | **Allow** |
 | Playback preferences (tab-local), viewing annotations, reading local recording replays | **Deny (`401`)** | **Allow** | **Allow** |
 | Account-scoped mutations (send Bilibili danmaku, modify channels/playlists/annotations, start/stop configured room recording) | **Deny (`401`)** | **Deny by default** *(opt-in `--lan-allow-control` + CSRF header)* | **Allow** *(with `Origin` + CSRF check)* |
-| **Host & Credential Owner Actions**: `/api/v1/fs/*`, `/api/v1/lifecycle/shutdown`, `/api/v1/auth/qr/*`, `/api/v1/auth/csrf`, `/api/v1/auth/logout`, `/api/v1/auth/weibo/*`, FFmpeg path config, recorder output-root/webhook mutations, updater execution | **Deny (`403`)** | **ALWAYS Deny (`403` Loopback-Only)** | **Allow** *(loopback IP verified, ignoring untrusted `X-Forwarded-For`)* |
+| **Host & Credential Owner Actions**: `/api/v1/fs/*`, `/api/v1/lifecycle/shutdown`, `/api/v1/auth/qr/*`, `/api/v1/auth/csrf`, `/api/v1/auth/logout`, `/api/v1/auth/weibo/*`, FFmpeg path config and installation, recorder output-root/webhook mutations, updater execution | **Deny (`403`)** | **ALWAYS Deny (`403` Loopback-Only)** | **Allow** *(loopback IP verified, ignoring untrusted `X-Forwarded-For`)* |
 
 ### 2.2 Loopback CSRF / DNS-Rebinding & LAN Transport Security
 1. **Strict Host Validation (Both Listeners)**:

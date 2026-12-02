@@ -116,6 +116,7 @@ function App(){
  const seq=useRef(0)
  const statusSequence=useRef(0)
  const capabilitiesRequest=useRef<Promise<Capabilities>|null>(null)
+ const refreshingTools=useRef(false)
  const shortcutTrigger=useRef<HTMLButtonElement>(null)
  const reloadSequence=useRef(0)
  const updateChecked=useRef(false)
@@ -240,7 +241,7 @@ function App(){
  },[channelSignature,auth?.account_gen])
  const dashboardRoom=chosenRoom||channel?.room_id||''
  const wallTopics=screen==='wall'?wall.filter(tile=>!tile.hidden).map(tile=>(wallFocus===tile.room.room_id?'danmaku:':tile.danmaku===false?'room_status:':'overlay:')+tile.room.room_id):[]
- const topics=Array.from(new Set(['catalog','jobs','account','live_status','recorder',...wallTopics,
+ const topics=Array.from(new Set(['catalog','jobs','account','live_status','recorder','media_tools',...wallTopics,
   ...(liveView?[(chatOpen?'danmaku:':'room_status:')+roomId]:[]),
   ...(screen==='dashboard'&&dashboardRoom&&dashboardRoom!=='0'?['danmaku:'+dashboardRoom]:[]),
   ...(drawer&&roomId&&roomId!=='0'&&!liveView?['room_status:'+roomId]:[])]))
@@ -251,6 +252,7 @@ function App(){
   setRoomFeed(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>keep.has(id))))
  },[topicRooms,screen,dashboardRoom])
  useEvents(Boolean(auth)&&!stopped,topics,event=>{
+  if(event.topic==='media_tools'){refreshTools();return}
   if(event.topic==='recorder'){setRecorderChange(n=>n+1);return}
   if(screen==='wall'&&(event.topic.startsWith('overlay:')||event.topic.startsWith('room_status:'))||event.topic.startsWith('danmaku:')&&(screen==='wall'||screen==='dashboard')){
    const room=event.topic.split(':')[1]
@@ -330,6 +332,11 @@ function App(){
   if(!settings)return
   await api('/settings','PATCH',{...patch,expected_revision:settings.revision})
   await reload(Boolean(patch.ffmpeg_path!==undefined||patch.ffprobe_path!==undefined||patch.tray_enabled!==undefined))
+ }
+ const refreshTools=()=>{
+  if(refreshingTools.current)return
+  refreshingTools.current=true
+  void reload(true).catch(report).finally(()=>{refreshingTools.current=false})
  }
  const checkUpdate=async(automatic=false)=>{
   setUpdate(undefined);setUpdateError('')
@@ -454,9 +461,9 @@ function App(){
     theater={theater} onTheater={toggleTheater} controls={controls} mark={mark} onPin={id=>{if(jump?.revision.revision_id===id)setPinned(jump.revision);else if(revision?.revision_id===id)setPinned(revision)}}
     resume={radioResume} resync={resync} random={random} left={left} right={right} setLeft={setLeft} setRight={setRight}
     annotationOpen={annotationOpen} setAnnotation={setAnnotation} defaultMuted={settings.default_muted} canEdit={auth.can_control}
-    ffmpeg={Boolean(capability?.ffmpeg)} skip={settings.skip_silence} onSkip={v=>{void edit({skip_silence:v}).catch(report)}}
+    capability={capability} owner={auth.owner} onToolsInstalled={refreshTools} skip={settings.skip_silence} onSkip={v=>{void edit({skip_silence:v}).catch(report)}}
     onRefresh={refreshCatalog}
-    roots={auth.owner?(settings.roots||[]):[]} exportAvailable={auth.owner&&Boolean(capability?.ffmpeg)} configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
+    roots={auth.owner?(settings.roots||[]):[]} configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
    {screen==='live'&&channel&&<Live key={channel.room_id+':'+auth.account_gen} channel={channel} room={liveRooms[channel.room_id]} chat={chat} auth={auth} t={t}
     right={chatOpen} setRight={v=>{setChatOpen(v);save('chat-open',v)}} theater={theater} onTheater={toggleTheater} controls={controls} muted={settings.default_muted} refreshStatus={()=>void refreshStatus()}/>}
    {screen==='live'&&liveError&&<p className="global-note" role="status">{t('error')}</p>}
@@ -470,11 +477,11 @@ function App(){
    {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
    {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} catalogVersion={revisionTick} onClose={()=>setDrawer(false)}/>}
    {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} edit={edit} reload={reload}
-    onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance}/>}
+    onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance} onToolsInstalled={refreshTools}/>}
    {screen==='about'&&<About t={t} capability={capability} revision={epgRevision} channels={channels} onUpdate={()=>void checkUpdate()} onDiagnostics={()=>setOverlay('diagnostics')} stale={stale}/>}
    {overlay==='add'&&<AddChannel revision={settings.revision} auth={auth} t={t} onClose={()=>setOverlay(null)} onChanged={()=>void reload().catch(report)}/>}
    {overlay==='qr'&&auth.owner&&<QR status={auth} t={t} onClose={()=>setOverlay(null)} onSigned={()=>void refreshStatus()}/>}
-   {overlay==='local'&&auth.owner&&<LocalBrowser roots={settings.roots||[]} t={t} onClose={()=>setOverlay(null)} ffmpeg={Boolean(capability?.ffmpeg)} defaultMuted={settings.default_muted}/>}
+   {overlay==='local'&&auth.owner&&<LocalBrowser roots={settings.roots||[]} t={t} onClose={()=>setOverlay(null)} capability={capability} onToolsInstalled={refreshTools} defaultMuted={settings.default_muted}/>}
    {overlay==='diagnostics'&&<Diagnostics t={t} onClose={()=>setOverlay(null)} owner={auth.owner} view={screen} theme={theme} locale={locale}/>}
    {overlay==='shortcutHelp'&&<Modal title={t('shortcuts')} t={t} onClose={()=>setOverlay(null)}>
     <dl className="shortcut-help">{shortcutActions.map(action=><div key={action}><dt>{t(action)}</dt><dd><kbd>{settings.shortcuts[action]||'—'}</kbd></dd></div>)}

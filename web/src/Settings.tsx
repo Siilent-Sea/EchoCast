@@ -7,13 +7,15 @@ import {Avatar,Modal,Empty,errorText} from './ui'
 import {timestamp,type Annotation,type Capabilities,type Channel,type MediaRef,type Plan,type Profile,type Revision,type Root,type Settings as Config,type Status,type View} from './types'
 import type {Key,Locale,T} from './i18n'
 
+import {MediaTools} from './MediaTools'
+
 export const views=['radio','live','epg','playlist','wall','dashboard','recorder','social','insights','settings','about'] as const
 export const shortcutActions=['play','mute','volumeUp','volumeDown','seekBack','seekForward','theater','fullscreen','random','radio','live'] as const
 export const projectURL='https://github.com/Siilent-Sea/EchoCast'
 export type Edit=(patch:Partial<Config>)=>Promise<void>
-export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onBrowse,onUpdate,onStop,stale,appearance}:{
+export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onBrowse,onUpdate,onStop,stale,appearance,onToolsInstalled}:{
  value:Config;channels:Channel[];auth:Status;capability?:Capabilities;t:T;edit:Edit;reload:()=>Promise<void>;onAdd:()=>void;
- onBrowse:()=>void;onUpdate:()=>void;onStop:()=>void;stale:boolean;appearance:ReactNode
+ onBrowse:()=>void;onUpdate:()=>void;onStop:()=>void;stale:boolean;appearance:ReactNode;onToolsInstalled:()=>void
 }){
  const [message,setMessage]=useState('')
  const [ffmpeg,setFFmpeg]=useState(value.ffmpeg_path)
@@ -78,7 +80,7 @@ export function Settings({value,channels,auth,capability,t,edit,reload,onAdd,onB
     {channels.map(c=><button className="channel-card" key={c.uid} onClick={()=>setChannel(c)}><Avatar name={c.alias} url={c.face}/><span><strong>{c.alias}</strong><small>UID {c.uid}</small></span><i className="channel-dot" style={{backgroundColor:c.accent}}/></button>)}
     {!channels.length&&<p className="subtle">{t('onboarding')}</p>}
    </section>
-   <section className="surface"><h2><Shield size={19}/>{t('tools')}</h2><p>FFmpeg · {t(capability?.ffmpeg?'available':'unavailable')} / FFprobe · {t(capability?.ffprobe?'available':'unavailable')}</p>
+   <section className="surface"><h2><Shield size={19}/>{t('tools')}</h2><MediaTools t={t} owner={auth.owner} capability={capability} onInstalled={onToolsInstalled}/>
     {auth.owner&&<><form className="fields" onSubmit={e=>{e.preventDefault();update({ffmpeg_path:ffmpeg,ffprobe_path:ffprobe})}}>
      <label>{t('ffmpegPath')}<input value={ffmpeg} onChange={e=>setFFmpeg(e.target.value)}/></label>
      <label>{t('ffprobePath')}<input value={ffprobe} onChange={e=>setFFprobe(e.target.value)}/></label>
@@ -163,7 +165,7 @@ export function About({t,capability,revision,channels,onUpdate,onDiagnostics,sta
 }
 type FileEntry={name:string;directory:boolean;playable:boolean}
 type Local={name:string;media_ref:MediaRef;annotation_key:string;playback_plan:Plan}
-export function LocalBrowser({roots,t,onClose,ffmpeg,defaultMuted}:{roots:Root[];t:T;onClose:()=>void;ffmpeg:boolean;defaultMuted:boolean}){
+export function LocalBrowser({roots,t,onClose,capability,onToolsInstalled,defaultMuted}:{roots:Root[];t:T;onClose:()=>void;capability?:Capabilities;onToolsInstalled:()=>void;defaultMuted:boolean}){
  const [root,setRoot]=useState(roots[0]?.id||'')
  const [rel,setRel]=useState('.')
  const [files,setFiles]=useState<FileEntry[]>([])
@@ -203,7 +205,7 @@ export function LocalBrowser({roots,t,onClose,ffmpeg,defaultMuted}:{roots:Root[]
   {info?<><Player t={t} heading={info.name} subtitle={t('local')} defaultMuted={defaultMuted} theater={false} video={video} controls={controls}
    source={{key:info.playback_plan.plan_id,offset:0,load:()=>Promise.resolve(info.playback_plan)}}/>
    <button onClick={()=>setInfo(undefined)}>{t('browse')}</button>
-   {annotation&&<Annotations path={prefix} media={info.media_ref} set={annotation} setValue={setAnnotation} video={video} markRef={mark} t={t} canEdit ffmpeg={ffmpeg}/>}
+   {annotation&&<Annotations path={prefix} media={info.media_ref} set={annotation} setValue={setAnnotation} video={video} markRef={mark} t={t} canEdit capability={capability} onToolsInstalled={onToolsInstalled} owner/>}
   </>:<>
    <label>{t('chooseRoot')}<select value={root} onChange={e=>{setRoot(e.target.value);setRel('.');setErr('')}}>{roots.map(r=><option key={r.id} value={r.id}>{r.path}</option>)}</select></label>
    <div className="path-row"><code>{rel}</code><button disabled={rel==='.'} onClick={()=>setRel(rel.split('/').slice(0,-1).join('/')||'.')}>{t('parent')}</button></div>
