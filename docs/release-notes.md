@@ -18,6 +18,8 @@
 ## 下载渠道
 
 - **GitHub Releases**：本页下方附件（含 `SHA256SUMS` 与 Ed25519 签名清单 `version.json`）
+- **夸克网盘（国内分流）**：https://pan.quark.cn/s/2763310820f8 （提取码：`Jzdu`）
+- **百度网盘（国内分流）**：https://pan.baidu.com/s/1agsZIjPfUCTSTYZS2TZ3Xw （提取码：`zdl2`）
 
 ## 首次使用提示
 
