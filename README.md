@@ -2,6 +2,16 @@
 
 EchoCast 是本地优先的 B 站录播电台与直播工作台。提供歌单、九画面监看、弹幕台、持久在线录制、媒体导出、动态和观看档案。四信号分析会把建议送入可撤销的审核流程。添加自己的创作者后，录播电台按固定时间轴播放，节目单可预览未来 24 小时、72 小时或完整轮播周期。直播间、弹幕和录播共用浏览器标签页内的播放器控制。应用初次运行时没有频道、账号或节目目录。
 
+## 下载安装（v1.0.0）
+
+提供 macOS（Apple Silicon / Intel `.dmg`）、Windows（`.exe` / `.zip`）与 Linux（`.tar.gz`）预编译安装包，均附带 `SHA256SUMS` 校验：
+
+- **GitHub Releases**：[v1.0.0 发布页](https://github.com/Siilent-Sea/EchoCast/releases/tag/v1.0.0)
+- **夸克网盘（国内分流）**：https://pan.quark.cn/s/d86213d40b77 （提取码：`PywF`）
+- **百度网盘（国内分流）**：https://pan.baidu.com/s/1cerLMQ8noQqq2ZbRM7L44g （提取码：`f7ce`）
+
+> macOS 安装包未购买苹果付费开发者签名，首次打开若提示「无法验证开发者」或「已损坏」，将 `EchoCast.app` 拖入「应用程序」后在终端运行一次 `xattr -cr /Applications/EchoCast.app`，或在「系统设置 → 隐私与安全性」点击「仍要打开」。
+
 ## 构建与运行
 
 需要 Go 1.26+、Node.js 26 和 pnpm 10。发行二进制内嵌 React 19、TypeScript 和 Tailwind 工作台。FFmpeg 与 FFprobe 在运行时独立检测。录制、封面和片段导出需要 FFmpeg，片段发布前使用 FFprobe 校验音视频轨道。B 站录播、直播和弹幕通过网络访问平台。
