@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -43,9 +44,10 @@ func (m *Manager) Scan(ctx context.Context) {
 			known[path.Join(item.RelativeDir, item.MediaName)] = true
 		}
 	}
+	indexedMP4 := map[string]LocalFile{}
 	for _, item := range snapshot.Files {
-		if item.Root == grant.ID {
-			known[item.Relative] = true
+		if item.Root == grant.ID && strings.EqualFold(path.Ext(item.Relative), ".mp4") {
+			indexedMP4[item.Relative] = item
 		}
 	}
 	visited := 0
@@ -78,6 +80,9 @@ func (m *Manager) Scan(ctx context.Context) {
 			return nil
 		}
 		id := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s:%s:%d:%d", grant.ID, rel, info.Size(), info.ModTime().UnixNano())))[:32]
+		if old, ok := indexedMP4[rel]; ok && old.Size == info.Size() && old.Modified == info.ModTime().UnixNano() {
+			id = old.Ref.RecordingID
+		}
 		item := StoredFragment{RootPathID: grant.ID, RelativeDir: path.Dir(rel), MediaName: d.Name(),
 			Fragment: Fragment{ID: id, Name: d.Name(), State: "published", SidecarState: "unavailable", Started: info.ModTime(), Bytes: info.Size(), Container: container}}
 		if container == "flv" {
@@ -119,12 +124,15 @@ func (m *Manager) Files() []Fragment {
 			out = append(out, item.Fragment)
 		}
 	}
+	m.scanMu.Lock()
 	for id, file := range index.Files {
+		if _, scanned := m.scanned[id]; scanned {
+			continue
+		}
 		if strings.EqualFold(path.Ext(file.Relative), ".mp4") {
 			out = append(out, Fragment{ID: id, Name: path.Base(file.Relative), Container: "mp4", Bytes: file.Size, State: "local", SidecarState: "unavailable"})
 		}
 	}
-	m.scanMu.Lock()
 	for _, item := range m.scanned {
 		out = append(out, item.Fragment)
 	}
@@ -180,7 +188,8 @@ func (m *Manager) Danmaku(id string) ([]danmaku.XMLLine, error) {
 	}
 	rows, err := danmaku.XML(b, "")
 	if err != nil {
-		if errors.Is(err, io.EOF) {
+		var syntaxErr *xml.SyntaxError
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &syntaxErr) {
 			return none, nil
 		}
 		return nil, err

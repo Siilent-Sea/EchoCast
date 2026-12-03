@@ -98,6 +98,31 @@ func TestArchiveFivePageFilteringAndLocalTime(t *testing.T) {
 		t.Fatalf("double zone shift %v %v", explicit, err)
 	}
 }
+func TestArchiveExhaustedAndPartialPagination(t *testing.T) {
+	short := NewArchive(transport(func(r *http.Request) (*http.Response, error) {
+		return reply(r, 200, `{"total":0,"items":[{"id":1,"from_id":1,"liver_id":3,"liver_name":"F","action_name":"弹幕","extra":"hi","created_at":{"seconds":"1760000000"}}]}`)
+	}))
+	res, err := short.Viewer(context.Background(), "1", "3", 6)
+	if err != nil || res.Complete || !res.Exhausted || res.ScannedPages != 1 {
+		t.Fatalf("short page on page>1: res=%+v err=%v", res, err)
+	}
+	calls := 0
+	partial := NewArchive(transport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 3 {
+			return nil, errors.New("upstream blip")
+		}
+		rows := make([]string, 50)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(`{"id":%d,"from_id":1,"liver_id":3,"liver_name":"F","action_name":"弹幕","extra":"hi","created_at":{"seconds":"1760000000"}}`, calls*100+i)
+		}
+		return reply(r, 200, `{"total":500,"items":[`+strings.Join(rows, ",")+"]}")
+	}))
+	part, err := partial.Viewer(context.Background(), "1", "3", 1)
+	if err != nil || !part.Partial || part.Exhausted || part.ScannedPages != 2 {
+		t.Fatalf("partial scan: res=%+v err=%v", part, err)
+	}
+}
 func TestWeiboJarsAndHTMLRejection(t *testing.T) {
 	web := transport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "weibo.com" || r.Header.Get("Cookie") != "SUB=web-fixture" {

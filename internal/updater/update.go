@@ -2,19 +2,15 @@ package updater
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -22,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"echocast/internal/media"
 	"echocast/internal/store"
 )
 
@@ -137,157 +132,6 @@ func (m Manifest) Asset(goos, arch string) (Asset, error) {
 	}
 	return Asset{}, ErrPlatform
 }
-func secureURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" && u.Opaque == "" && (u.Port() == "" || u.Port() == "443")
-}
-func assetURL(u *url.URL) bool {
-	return secureURL(u) && u.Hostname() == "github.com" && strings.HasPrefix(u.Path, "/Siilent-Sea/EchoCast/releases/download/") && u.RawQuery == "" && u.RawPath == "" && path.Clean(u.Path) == u.Path
-}
-func redirectURL(u *url.URL) bool {
-	if !secureURL(u) {
-		return false
-	}
-	switch u.Hostname() {
-	case "github.com":
-		return assetURL(u) || u.Path == "/Siilent-Sea/EchoCast/releases/latest/download/version.json"
-	case "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-		return true
-	case "raw.githubusercontent.com":
-		return u.Path == "/Siilent-Sea/EchoCast/main/version.json"
-	}
-	return false
-}
-
-type Service struct {
-	key  ed25519.PublicKey
-	http *http.Client
-	Dir  string
-}
-
-func New(dir string, key ed25519.PublicKey, t http.RoundTripper) *Service {
-	if t == nil {
-		t = media.NewTransport()
-	}
-	return &Service{key: key, Dir: dir, http: &http.Client{Transport: t, Timeout: 2 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) > 5 || !redirectURL(r.URL) {
-			return ErrAddress
-		}
-		r.Header.Del("Cookie")
-		r.Header.Del("Authorization")
-		return nil
-	}}}
-}
-func (s *Service) read(ctx context.Context, address string) (*http.Response, error) {
-	u, err := url.Parse(address)
-	if err != nil || !redirectURL(u) {
-		return nil, ErrAddress
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	r.Header.Set("User-Agent", "EchoCast-Update")
-	r.Header.Set("Accept-Encoding", "identity")
-	res, err := s.http.Do(r)
-	if err != nil {
-		return nil, err
-	}
-	if res.StatusCode != 200 {
-		res.Body.Close()
-		return nil, fmt.Errorf("release HTTP %d", res.StatusCode)
-	}
-	if enc := res.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
-		res.Body.Close()
-		return nil, ErrIntegrity
-	}
-	return res, nil
-}
-func (s *Service) Check(ctx context.Context) (Envelope, Manifest, error) {
-	var raw Envelope
-	if len(s.key) == 0 {
-		return raw, Manifest{}, ErrSignature
-	}
-	for _, addr := range []string{IndexURL, RawIndexURL} {
-		res, err := s.read(ctx, addr)
-		if err != nil {
-			continue
-		}
-		b, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
-		res.Body.Close()
-		if err != nil || len(b) > 1<<20 || json.Unmarshal(b, &raw) != nil {
-			continue
-		}
-		m, err := Verify(raw, s.key)
-		if err == nil {
-			return raw, m, nil
-		}
-	}
-	return raw, Manifest{}, ErrSignature
-}
-func (s *Service) Stage(ctx context.Context, raw Envelope, current, target string) (string, error) {
-	m, err := Verify(raw, s.key)
-	if err != nil {
-		return "", err
-	}
-	if !m.Newer(current) {
-		return "", ErrVersion
-	}
-	asset, err := m.Asset(runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		return "", err
-	}
-	if err = os.MkdirAll(s.Dir, 0700); err != nil {
-		return "", err
-	}
-	lock, err := store.Lock(filepath.Join(s.Dir, ".update.lock"))
-	if err != nil {
-		return "", err
-	}
-	defer lock.Close()
-	res, err := s.read(ctx, asset.URL)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.ContentLength >= 0 && res.ContentLength != asset.Bytes {
-		return "", ErrIntegrity
-	}
-	file, err := os.CreateTemp(s.Dir, "download-")
-	if err != nil {
-		return "", err
-	}
-	ok := false
-	defer func() {
-		file.Close()
-		if !ok {
-			os.Remove(file.Name())
-		}
-	}()
-	if err = copyVerified(file, res.Body, asset); err != nil {
-		return "", err
-	}
-	if err = file.Close(); err != nil {
-		return "", err
-	}
-	id := store.ID()
-	ticket := Ticket{Manifest: raw, Target: target, Staged: file.Name()}
-	if err = store.Atomic(filepath.Join(s.Dir, id+".json"), ticket); err != nil {
-		return "", err
-	}
-	ok = true
-	return id, nil
-}
-func copyVerified(out *os.File, in io.Reader, asset Asset) error {
-	digest := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, digest), io.LimitReader(in, asset.Bytes+1))
-	if err != nil {
-		return err
-	}
-	if n != asset.Bytes || hex.EncodeToString(digest.Sum(nil)) != strings.ToLower(asset.SHA256) {
-		return ErrIntegrity
-	}
-	return out.Sync()
-}
 func (s *Service) Ticket(id string) (Ticket, Manifest, Asset, error) {
 	var ticket Ticket
 	if len(id) != 64 || strings.ContainsAny(id, "/\\.") {
@@ -333,7 +177,7 @@ func Swap(ticket Ticket, asset Asset, boot func() error) error {
 		return err
 	}
 	defer os.Remove(staged.Name())
-	err = copyVerified(staged, in, asset)
+	err = copyVerified(staged, in, asset, nil)
 	if err == nil {
 		err = staged.Chmod(info.Mode().Perm())
 	}

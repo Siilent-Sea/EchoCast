@@ -2,11 +2,12 @@ package store
 
 import (
 	"errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func lockFile(f *os.File) error {
@@ -16,17 +17,26 @@ func lockFile(f *os.File) error {
 	}
 	return err
 }
-func privateTemp(dir string) (*os.File, error) {
+func ownerSecurity(inherit string) (windows.SecurityAttributes, error) {
+	var sa windows.SecurityAttributes
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
-		return nil, err
+		return sa, err
 	}
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return nil, err
+		return sa, err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")")
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;" + inherit + ";FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		return sa, err
+	}
+	return windows.SecurityAttributes{SecurityDescriptor: sd, Length: uint32(unsafe.Sizeof(sa))}, nil
+}
+
+func privateTemp(dir string) (*os.File, error) {
+	sa, err := ownerSecurity("")
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +45,6 @@ func privateTemp(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(sa))
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, err
@@ -55,3 +63,33 @@ func replace(old, next string) error {
 	return err
 }
 func syncDir(string) error { return nil }
+
+func privateProfileDir(parent string) (string, error) {
+	dir := filepath.Join(parent, ".echocast-migration-"+ID())
+	return dir, createPrivateDir(dir)
+}
+
+func createPrivateDir(dir string) error {
+	sa, err := ownerSecurity("OICI")
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	return windows.CreateDirectory(name, &sa)
+}
+
+func publishProfile(staged, destination string) error {
+	from, err := windows.UTF16PtrFromString(staged)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(destination)
+	if err != nil {
+		return err
+	}
+	// Omitting REPLACE_EXISTING protects any directory created during copying.
+	return windows.MoveFileEx(from, to, windows.MOVEFILE_WRITE_THROUGH)
+}

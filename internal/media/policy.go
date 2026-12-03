@@ -56,38 +56,99 @@ func public(ip netip.Addr) bool {
 	return true
 }
 
-func resolved(ctx context.Context, address string) ([]string, error) {
+type pinnedAddresses struct {
+	primary  []string
+	fallback []string
+}
+
+func resolved(ctx context.Context, address string) (pinnedAddresses, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return nil, ErrPolicy
+		return pinnedAddresses{}, ErrPolicy
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		return nil, err
+		return pinnedAddresses{}, err
 	}
-	destinations := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		if !public(ip) {
-			return nil, ErrPolicy
-		}
-		destinations = append(destinations, net.JoinHostPort(ip.String(), port))
-	}
-	if len(destinations) == 0 {
-		return nil, ErrPolicy
-	}
-	return destinations, nil
+	return pinAddresses(host, port, ips)
 }
-func dialResolved(ctx context.Context, network string, destinations []string) (net.Conn, error) {
-	dial := net.Dialer{Timeout: 3 * time.Second}
-	var last error
-	for _, address := range destinations {
-		conn, err := dial.DialContext(ctx, network, address)
+
+func pinAddresses(host, port string, ips []netip.Addr) (pinnedAddresses, error) {
+	if len(ips) == 0 {
+		return pinnedAddresses{}, ErrPolicy
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	preferIPv4 := host == "passport.bilibili.com" || host == "api.bilibili.com" ||
+		host == "api.live.bilibili.com" ||
+		host == "bilivideo.com" || strings.HasSuffix(host, ".bilivideo.com") ||
+		host == "bilivideo.cn" || strings.HasSuffix(host, ".bilivideo.cn")
+	var result pinnedAddresses
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !public(ip) {
+			return pinnedAddresses{}, ErrPolicy
+		}
+		address := net.JoinHostPort(ip.String(), port)
+		if preferIPv4 && ip.Is6() {
+			result.fallback = append(result.fallback, address)
+		} else {
+			result.primary = append(result.primary, address)
+		}
+	}
+	return result, nil
+}
+
+func (p pinnedAddresses) connect(ctx context.Context, open func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
+	try := func(attempt context.Context, addresses []string) (net.Conn, error) {
+		var last error
+		for i, address := range addresses {
+			if err := attempt.Err(); err != nil {
+				return nil, err
+			}
+			perCtx := attempt
+			var perCancel context.CancelFunc
+			if remaining := len(addresses) - i; remaining > 1 {
+				if deadline, ok := attempt.Deadline(); ok {
+					if slice := time.Until(deadline) / time.Duration(remaining); slice > 0 {
+						perCtx, perCancel = context.WithTimeout(attempt, slice)
+					}
+				}
+			}
+			conn, err := open(perCtx, address)
+			if perCancel != nil {
+				perCancel()
+			}
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+	if len(p.fallback) == 0 {
+		return try(ctx, p.primary)
+	}
+	if len(p.primary) > 0 {
+		// Keep time for the other family if IPv4 is present but unreachable.
+		budget := 1500 * time.Millisecond
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		first, cancel := context.WithTimeout(ctx, budget)
+		conn, err := try(first, p.primary)
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
-		last = err
 	}
-	return nil, last
+	return try(ctx, p.fallback)
+}
+
+func dialResolved(ctx context.Context, network string, destinations pinnedAddresses) (net.Conn, error) {
+	dial := net.Dialer{Timeout: 3 * time.Second}
+	return destinations.connect(ctx, func(ctx context.Context, address string) (net.Conn, error) {
+		return dial.DialContext(ctx, network, address)
+	})
 }
 func DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -122,21 +183,18 @@ func NewDialer() func(context.Context, string, string) (net.Conn, error) {
 		fallback := func() (net.Conn, error) {
 			lookup, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
-			var last error
-			for _, destination := range destinations {
-				conn, err := proxyTunnel(lookup, proxy, destination)
-				if err == nil {
-					mu.Lock()
-					if len(proxyUntil) > 256 {
-						clear(proxyUntil)
-					}
-					proxyUntil[address] = time.Now().Add(3 * time.Minute)
-					mu.Unlock()
-					return conn, nil
+			conn, err := destinations.connect(lookup, func(attempt context.Context, destination string) (net.Conn, error) {
+				return proxyTunnel(attempt, proxy, destination)
+			})
+			if err == nil {
+				mu.Lock()
+				if len(proxyUntil) > 256 {
+					clear(proxyUntil)
 				}
-				last = err
+				proxyUntil[address] = time.Now().Add(3 * time.Minute)
+				mu.Unlock()
 			}
-			return nil, last
+			return conn, err
 		}
 		if preferProxy {
 			if conn, err := fallback(); err == nil {

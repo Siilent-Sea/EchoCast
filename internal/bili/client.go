@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+var UA = media.WebUserAgent
 const Main = "https://api.bilibili.com"
 const Live = "https://api.live.bilibili.com"
 const Passport = "https://passport.bilibili.com"
@@ -30,6 +30,7 @@ const navPath = "/x/web-interface/nav"
 
 var ErrCooldown = errors.New("bilibili cooldown")
 var ErrLogin = errors.New("bilibili sign-in required")
+var ErrQRCredentials = errors.New("incomplete bilibili QR credentials")
 var ErrSendInterval = errors.New("one second minimum danmaku interval")
 
 type APIError struct{ Code int }
@@ -371,10 +372,18 @@ func (c *Client) request(ctx context.Context, base, endpoint string, query, form
 	return json.RawMessage("{}"), nil
 }
 func (c *Client) Get(ctx context.Context, base, endpoint string, q url.Values, signed bool, out any) error {
-	return c.getMetadata(ctx, base, endpoint, q, signed, false, out)
+	return c.getMetadataTTL(ctx, base, endpoint, q, signed, false, 3*time.Second, out)
+}
+
+func (c *Client) GetCached(ctx context.Context, base, endpoint string, q url.Values, signed bool, ttl time.Duration, out any) error {
+	return c.getMetadataTTL(ctx, base, endpoint, q, signed, false, ttl, out)
 }
 
 func (c *Client) getMetadata(ctx context.Context, base, endpoint string, q url.Values, signed, fresh bool, out any) error {
+	return c.getMetadataTTL(ctx, base, endpoint, q, signed, fresh, 3*time.Second, out)
+}
+
+func (c *Client) getMetadataTTL(ctx context.Context, base, endpoint string, q url.Values, signed, fresh bool, ttl time.Duration, out any) error {
 	a, err := c.Identity(ctx)
 	if err != nil {
 		return err
@@ -390,7 +399,7 @@ func (c *Client) getMetadata(ctx context.Context, base, endpoint string, q url.V
 	} else {
 		data, err = c.cached(ctx, key, func() (json.RawMessage, time.Duration, error) {
 			data, err := c.request(ctx, base, endpoint, q, nil, signed, false, false, a)
-			return data, 3 * time.Second, err
+			return data, ttl, err
 		})
 	}
 	if err != nil {
@@ -518,16 +527,27 @@ func (c *Client) PollQR(ctx context.Context, key string, gen uint64) (int, error
 		return *data.Code, nil
 	}
 	auth := readWebCookies(cookies, c.now())
-	if u, e := url.Parse(data.URL); e == nil && media.Validate(u) == nil {
+	// A passport callback carries cookie values in its query. Never navigate to it.
+	if u, e := url.Parse(data.URL); e == nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" &&
+		(strings.EqualFold(u.Host, "passport.biligame.com") || strings.EqualFold(u.Host, "passport.bilibili.com")) {
+		query := u.Query()
 		if auth.session == "" {
-			auth.session = u.Query().Get("SESSDATA")
+			auth.session = query.Get("SESSDATA")
 		}
 		if auth.csrf == "" {
-			auth.csrf = u.Query().Get("bili_jct")
+			auth.csrf = query.Get("bili_jct")
+		}
+		for _, name := range webCookieNames {
+			if value := query.Get(name); value != "" && auth.extra[name] == "" {
+				if auth.extra == nil {
+					auth.extra = make(map[string]string, len(webCookieNames))
+				}
+				auth.extra[name] = value
+			}
 		}
 	}
 	if auth.session == "" || auth.csrf == "" {
-		return 0, errors.New("incomplete bilibili credentials")
+		return 0, ErrQRCredentials
 	}
 	return 0, c.changeAccount(auth, strings.TrimSpace(data.RefreshToken), gen)
 }

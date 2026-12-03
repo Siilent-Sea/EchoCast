@@ -56,12 +56,12 @@ func TestVerifiedDownloadAndRollback(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	}))
-	raw, _, err := service.Check(context.Background())
+	raw, _, _, err := service.Check(context.Background(), Transfer{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	supplied = strings.ToUpper(newer)
-	if _, err := service.Stage(context.Background(), raw, "1.0.0", target); !errors.Is(err, ErrIntegrity) {
+	if _, err := service.Stage(context.Background(), raw, "1.0.0", target, Transfer{}); !errors.Is(err, ErrIntegrity) {
 		t.Fatalf("tampered same-size payload: %v", err)
 	}
 	if after, _ := os.ReadFile(target); string(after) != original {
@@ -71,12 +71,12 @@ func TestVerifiedDownloadAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Stage(context.Background(), raw, "1.0.0", target); !errors.Is(err, store.ErrLocked) {
+	if _, err := service.Stage(context.Background(), raw, "1.0.0", target, Transfer{}); !errors.Is(err, store.ErrLocked) {
 		t.Fatalf("OS lock was bypassed: %v", err)
 	}
 	lock.Close()
 	supplied = newer
-	id, err := service.Stage(context.Background(), raw, "1.0.0", target)
+	id, err := service.Stage(context.Background(), raw, "1.0.0", target, Transfer{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestVerifiedDownloadAndRollback(t *testing.T) {
 	if _, err := Verify(remote, pub); !errors.Is(err, ErrSignature) {
 		t.Fatal("trusted signing key did not constrain the artifact origin")
 	}
-	if hit != 3 {
+	if hit != 5 {
 		t.Fatalf("unexpected wire interactions: %d", hit)
 	}
 }

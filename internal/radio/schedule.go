@@ -14,6 +14,7 @@ type Part struct {
 	UID       string `json:"uid"`
 	BVID      string `json:"bvid"`
 	CID       string `json:"cid"`
+	Page      int    `json:"page,omitempty"`
 	Title     string `json:"title"`
 	Category  string `json:"category"`
 	Duration  int64  `json:"duration_sec"`

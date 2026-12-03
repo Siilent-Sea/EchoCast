@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/base64"
+	"errors"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"echocast/internal/bili"
 	"echocast/internal/buildinfo"
 	"echocast/internal/store"
+	"echocast/internal/updater"
 	"github.com/skip2/go-qrcode"
 )
 
@@ -42,6 +44,9 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		"os": runtime.GOOS, "version": buildinfo.Version, "build_time": buildinfo.BuildTime, "tray_available": s.tray.Available(), "tray_active": s.tray.Active()}
 	if owner(r) {
 		cap["media_tools"] = tools
+		if s.cfg.Profile.Path != "" {
+			cap["data_profile"] = s.cfg.Profile
+		}
 	}
 	write(w, 200, cap)
 }
@@ -51,12 +56,17 @@ type qrEntry struct {
 	gen      uint64
 	expires  time.Time
 	busy     bool
+	saved    bool
+	lastCode int
 }
 
 func (s *Server) generateQR(w http.ResponseWriter, r *http.Request) {
 	generation := s.Bili.Generation()
 	qr, err := s.Bili.QR(r.Context())
-	if err != nil || qr.Key == "" || s.Bili.Generation() != generation {
+	if err != nil || qr.Key == "" || qr.URL == "" || s.Bili.Generation() != generation {
+		if s.cfg.Logger != nil {
+			s.cfg.Logger.Print("bilibili_qr_generate_failed")
+		}
 		problem(w, 502, "qr_unavailable")
 		return
 	}
@@ -68,7 +78,7 @@ func (s *Server) generateQR(w http.ResponseWriter, r *http.Request) {
 	id := store.ID()
 	s.qmu.Lock()
 	for k, v := range s.qr {
-		if time.Now().After(v.expires) {
+		if time.Now().After(v.expires) || v.saved && v.gen != generation {
 			delete(s.qr, k)
 		}
 	}
@@ -79,13 +89,16 @@ func (s *Server) generateQR(w http.ResponseWriter, r *http.Request) {
 	}
 	s.qr[id] = qrEntry{upstream: qr.Key, gen: generation, expires: time.Now().Add(3 * time.Minute)}
 	s.qmu.Unlock()
+	if s.cfg.Logger != nil {
+		s.cfg.Logger.Print("bilibili_qr_generated")
+	}
 	write(w, 200, map[string]string{"id": id, "image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)})
 }
 func (s *Server) pollQR(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	s.qmu.Lock()
 	entry, ok := s.qr[id]
-	if !ok || time.Now().After(entry.expires) || entry.gen != s.Bili.Generation() {
+	if !ok || time.Now().After(entry.expires) {
 		delete(s.qr, id)
 		s.qmu.Unlock()
 		problem(w, 404, "qr_expired")
@@ -96,24 +109,63 @@ func (s *Server) pollQR(w http.ResponseWriter, r *http.Request) {
 		problem(w, 429, "qr_busy")
 		return
 	}
+	if entry.gen != s.Bili.Generation() {
+		delete(s.qr, id)
+		s.qmu.Unlock()
+		problem(w, 404, "qr_expired")
+		return
+	}
+	if entry.saved {
+		s.qmu.Unlock()
+		write(w, 200, map[string]any{"code": 0, "account_gen": entry.gen})
+		return
+	}
 	entry.busy = true
 	s.qr[id] = entry
 	s.qmu.Unlock()
 	code, err := s.Bili.PollQR(r.Context(), entry.upstream, entry.gen)
+	if s.cfg.Logger != nil {
+		switch {
+		case errors.Is(err, bili.ErrQRCredentials):
+			s.cfg.Logger.Print("bilibili_qr_credentials_incomplete")
+		case err != nil:
+			s.cfg.Logger.Print("bilibili_qr_poll_failed")
+		case code == 0:
+			s.cfg.Logger.Print("bilibili_qr_session_saved")
+		case code == 86090 && entry.lastCode != code:
+			s.cfg.Logger.Print("bilibili_qr_scanned")
+		case code == 86038:
+			s.cfg.Logger.Print("bilibili_qr_expired")
+		}
+	}
+	entry.busy = false
+	if err == nil {
+		entry.lastCode = code
+		if code == 0 {
+			// A disconnected browser may retry after the session has been saved.
+			entry.gen++
+			entry.saved, entry.upstream = true, ""
+		}
+	}
 	s.qmu.Lock()
-	if err == nil && (code == 0 || code == 86038) {
+	if err == nil && code == 86038 || errors.Is(err, bili.ErrQRCredentials) {
 		delete(s.qr, id)
 	} else if _, ok := s.qr[id]; ok {
-		entry.busy = false
 		s.qr[id] = entry
 	}
 	s.qmu.Unlock()
 	if err != nil {
+		if errors.Is(err, bili.ErrQRCredentials) {
+			problem(w, 502, "qr_credentials_incomplete")
+			return
+		}
 		sendError(w, err)
 		return
 	}
 	if code == 0 {
 		s.accountChanged()
+		write(w, 200, map[string]any{"code": code, "account_gen": entry.gen})
+		return
 	}
 	write(w, 200, map[string]int{"code": code})
 }
@@ -205,6 +257,7 @@ func (s *Server) checkKeepalive(w http.ResponseWriter, r *http.Request) {
 func (s *Server) readSettings(w http.ResponseWriter, r *http.Request) {
 	value := s.settings.Read()
 	if !owner(r) {
+		value.UpdateMirror = ""
 		value.FFmpeg = ""
 		value.FFprobe = ""
 		value.Roots = nil
@@ -229,6 +282,7 @@ type settingsPatch struct {
 	Order          *string            `json:"order"`
 	Muted          *bool              `json:"default_muted"`
 	Skip           *bool              `json:"skip_silence"`
+	UpdateMirror   *string            `json:"update_mirror"`
 	AutoUpdate     *bool              `json:"auto_update"`
 	Shortcuts      *map[string]string `json:"shortcuts"`
 }
@@ -240,7 +294,7 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	if !input(w, r, &p) {
 		return
 	}
-	hostChange := p.Tray != nil || p.FFmpeg != nil || p.FFprobe != nil || p.Roots != nil
+	hostChange := p.UpdateMirror != nil || p.Tray != nil || p.FFmpeg != nil || p.FFprobe != nil || p.Roots != nil
 	if hostChange && !owner(r) {
 		problem(w, 403, "owner_required")
 		return
@@ -252,10 +306,18 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_settings")
 		return
 	}
+	if p.UpdateMirror != nil {
+		mirror, err := updater.MirrorPrefix(*p.UpdateMirror)
+		if err != nil {
+			problem(w, 400, "update_mirror_invalid")
+			return
+		}
+		*p.UpdateMirror = mirror
+	}
 	if p.Shortcuts != nil {
 		used := map[string]bool{}
 		for action, key := range *p.Shortcuts {
-			if !slices.Contains(actions, action) || (key != "" && (!physical.MatchString(key) || key == "Escape" || key == "KeyM" || key == "Slash" || used[key])) {
+			if !slices.Contains(actions, action) || (key != "" && (!physical.MatchString(key) || key == "Escape" || key == "Tab" || key == "KeyM" || key == "Slash" || used[key])) {
 				problem(w, 400, "shortcut_conflict")
 				return
 			}
@@ -264,11 +326,13 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Roots != nil {
 		ids := map[string]bool{}
+		byPath := map[string]int{}
+		merged := make([]store.RootGrant, 0, len(*p.Roots))
 		if len(*p.Roots) > 64 {
 			problem(w, 400, "invalid_root")
 			return
 		}
-		for i, g := range *p.Roots {
+		for _, g := range *p.Roots {
 			if g.ID == "" {
 				g.ID = store.ID()
 			}
@@ -288,8 +352,18 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			ids[g.ID] = true
-			(*p.Roots)[i] = canonical
+			if idx, ok := byPath[canonical.Path]; ok {
+				for _, perm := range canonical.Permissions {
+					if !slices.Contains(merged[idx].Permissions, perm) {
+						merged[idx].Permissions = append(merged[idx].Permissions, perm)
+					}
+				}
+				continue
+			}
+			byPath[canonical.Path] = len(merged)
+			merged = append(merged, canonical)
 		}
+		*p.Roots = merged
 	}
 	updated, err := s.settings.Edit(func(c *Settings) error {
 		if c.Revision != *p.Expected {
@@ -327,6 +401,9 @@ func (s *Server) editSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.Skip != nil {
 			c.Skip = *p.Skip
+		}
+		if p.UpdateMirror != nil {
+			c.UpdateMirror = *p.UpdateMirror
 		}
 		if p.AutoUpdate != nil {
 			c.AutoUpdate = *p.AutoUpdate

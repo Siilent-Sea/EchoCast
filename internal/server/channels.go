@@ -578,6 +578,9 @@ func (s *Server) launchRefreshLocked(ch bili.Channel, fresh bool) {
 }
 
 func (s *Server) maybeRefresh(ch bili.Channel) {
+	if _, left := s.Bili.MainBreaker.Snapshot(time.Now()); left > 0 {
+		return
+	}
 	s.refreshMu.Lock()
 	last := s.lastRefresh[ch.UID]
 	s.refreshMu.Unlock()

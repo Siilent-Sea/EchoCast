@@ -43,6 +43,27 @@ func safeBiliLink(raw string) string {
 	u.Fragment = ""
 	return u.String()
 }
+type flexInt64 int64
+
+func (n *flexInt64) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" || s == `""` {
+		*n = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil
+	}
+	*n = flexInt64(v)
+	return nil
+}
+
+const dynamicFeatures = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard"
+
 func (s *Server) dynamics(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	if _, ok := s.channel(uid); !ok {
@@ -61,7 +82,7 @@ func (s *Server) dynamics(w http.ResponseWriter, r *http.Request) {
 			ID      string `json:"id_str"`
 			Modules struct {
 				Author struct {
-					TS int64 `json:"pub_ts"`
+					TS flexInt64 `json:"pub_ts"`
 				} `json:"module_author"`
 				Dynamic struct {
 					Desc  struct{ Text string }
@@ -74,6 +95,7 @@ func (s *Server) dynamics(w http.ResponseWriter, r *http.Request) {
 						}
 						Opus struct {
 							Title   string
+							Link    string `json:"jump_url"`
 							Summary struct{ Text string }
 							Pics    []struct{ URL string }
 						}
@@ -91,18 +113,28 @@ func (s *Server) dynamics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	q := url.Values{"host_mid": {uid}, "timezone_offset": {"-480"}}
+	q := url.Values{
+		"host_mid":        {uid},
+		"timezone_offset": {"-480"},
+		"platform":        {"web"},
+		"web_location":    {"333.1387"},
+		"features":        {dynamicFeatures},
+	}
 	if offset != "" {
 		q.Set("offset", offset)
 	}
-	if err := s.Bili.Get(r.Context(), bili.Main, "/x/polymer/web-dynamic/v1/feed/space", q, false, &page); err != nil {
+	if err := s.Bili.Get(r.Context(), bili.Main, "/x/polymer/web-dynamic/v1/feed/space", q, true, &page); err != nil {
 		sendError(w, err)
 		return
 	}
 	out := []providers.Post{}
 	for _, item := range page.Items {
 		d := item.Modules.Dynamic
-		p := providers.Post{ID: item.ID, Text: d.Desc.Text, At: time.Unix(item.Modules.Author.TS, 0).UTC().Format(time.RFC3339), Images: []string{}}
+		at := ""
+		if item.Modules.Author.TS > 0 {
+			at = time.Unix(int64(item.Modules.Author.TS), 0).UTC().Format(time.RFC3339)
+		}
+		p := providers.Post{ID: item.ID, Text: d.Desc.Text, At: at, Images: []string{}}
 		if p.Text == "" {
 			p.Text = d.Major.Opus.Summary.Text
 		}
@@ -113,6 +145,9 @@ func (s *Server) dynamics(w http.ResponseWriter, r *http.Request) {
 			p.Text = d.Major.Opus.Title
 		}
 		p.Link = safeBiliLink(d.Major.Archive.Link)
+		if p.Link == "" {
+			p.Link = safeBiliLink(d.Major.Opus.Link)
+		}
 		if p.Link == "" && radio.Positive(p.ID) {
 			p.Link = "https://t.bilibili.com/" + p.ID
 		}

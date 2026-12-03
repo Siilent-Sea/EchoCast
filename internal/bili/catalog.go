@@ -92,7 +92,7 @@ func ParseChannel(input string) (string, string, error) {
 	}
 	return "", "", errors.New("invalid Bilibili UID or room")
 }
-func (c *Client) Probe(ctx context.Context, input string) ([]Channel, string, error) {
+func (c *Client) ProbeRooms(ctx context.Context, input string) ([]Channel, string, error) {
 	id, kind, err := ParseChannel(input)
 	if err != nil {
 		return nil, "", err
@@ -132,6 +132,13 @@ func (c *Client) Probe(ctx context.Context, input string) ([]Channel, string, er
 			return nil, "", roomErr
 		}
 		return nil, "", errors.New("no matching Bilibili creator")
+	}
+	return result, note, nil
+}
+func (c *Client) Probe(ctx context.Context, input string) ([]Channel, string, error) {
+	result, note, err := c.ProbeRooms(ctx, input)
+	if err != nil {
+		return nil, "", err
 	}
 	for i := range result {
 		sources, err := c.Sources(ctx, result[i].UID)
@@ -240,6 +247,69 @@ func (c *Client) Followings(ctx context.Context, page int) ([]Channel, int, erro
 	return out, data.Total, nil
 }
 
+type LiveFollowingRoom struct {
+	Room   json.Number `json:"roomid"`
+	UID    json.Number `json:"uid"`
+	Name   string      `json:"uname"`
+	Title  string      `json:"title"`
+	Face   string      `json:"face"`
+	Status int         `json:"live_status"`
+}
+
+type LiveFollowingPage struct {
+	Rooms     []LiveFollowingRoom
+	LiveCount int
+	Total     int
+	TotalPage int
+	HasMore   bool
+}
+
+func (c *Client) LiveFollowings(ctx context.Context, page int) (LiveFollowingPage, error) {
+	if a := c.Cred.Read(); a.Session == "" || a.SessionExpired {
+		return LiveFollowingPage{}, ErrLogin
+	}
+	page = max(1, page)
+	const pageSize = 29
+	var data struct {
+		List      []LiveFollowingRoom `json:"list"`
+		Count     int                 `json:"count"`
+		LiveCount int                 `json:"live_count"`
+		TotalPage int                 `json:"totalPage"`
+	}
+	q := url.Values{
+		"page":         {strconv.Itoa(page)},
+		"page_size":    {strconv.Itoa(pageSize)},
+		"ignoreRecord": {"1"},
+		"hit_ab":       {"true"},
+	}
+	if err := c.GetCached(ctx, Live, "/xlive/web-ucenter/user/following", q, false, 15*time.Second, &data); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Code == -101 {
+			return LiveFollowingPage{}, ErrLogin
+		}
+		return LiveFollowingPage{}, err
+	}
+	rooms := make([]LiveFollowingRoom, 0, len(data.List))
+	for _, item := range data.List {
+		if item.Status == 1 && radio.Positive(string(item.Room)) {
+			rooms = append(rooms, item)
+		}
+	}
+	hasMore := false
+	if data.LiveCount > 0 {
+		hasMore = page*pageSize < data.LiveCount
+	} else if len(data.List) == pageSize && data.List[len(data.List)-1].Status == 1 {
+		hasMore = data.TotalPage == 0 || page < data.TotalPage
+	}
+	return LiveFollowingPage{
+		Rooms:     rooms,
+		LiveCount: data.LiveCount,
+		Total:     data.Count,
+		TotalPage: data.TotalPage,
+		HasMore:   hasMore,
+	}, nil
+}
+
 type LiveStatus struct {
 	Room json.Number `json:"room_id"`
 	Live int         `json:"live_status"`
@@ -250,8 +320,8 @@ func (c *Client) LiveStatuses(ctx context.Context, ids []string) (map[string]Liv
 	group.SetLimit(6)
 	var mu sync.Mutex
 	out := map[string]LiveStatus{}
-	for start := 0; start < len(ids); start += 150 {
-		batch := ids[start:min(len(ids), start+150)]
+	for start := 0; start < len(ids); start += 50 {
+		batch := ids[start:min(len(ids), start+50)]
 		group.Go(func() error {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -281,6 +351,7 @@ type Detail struct {
 	UID   json.Number
 	Pages []struct {
 		CID      json.Number `json:"cid"`
+		Page     int         `json:"page"`
 		Title    string      `json:"part"`
 		Duration int64       `json:"duration"`
 	}
@@ -406,12 +477,16 @@ func (c *Client) Catalog(ctx context.Context, ch Channel, dir string, fresh bool
 				return nil
 			}
 			var found []radio.Part
-			for _, page := range detail.Pages {
+			for i, page := range detail.Pages {
+				number := page.Page
+				if number <= 0 {
+					number = i + 1
+				}
 				title := detail.Title
 				if len(detail.Pages) > 1 && page.Title != "" {
 					title += " · " + page.Title
 				}
-				found = append(found, radio.Part{UID: ch.UID, BVID: archive.BV, CID: string(page.CID), Title: title, Category: detail.Category, Duration: page.Duration, Published: detail.Published, Activity: detail.Stat.Danmaku})
+				found = append(found, radio.Part{UID: ch.UID, BVID: archive.BV, CID: string(page.CID), Page: number, Title: title, Category: detail.Category, Duration: page.Duration, Published: detail.Published, Activity: detail.Stat.Danmaku})
 			}
 			mu.Lock()
 			parts = append(parts, found...)

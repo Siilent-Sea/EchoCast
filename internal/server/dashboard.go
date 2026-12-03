@@ -109,6 +109,7 @@ func (s *Server) audience(w http.ResponseWriter, r *http.Request) {
 				sendError(w, err)
 				return
 			}
+			before := len(out)
 			for _, item := range append(data.Top, data.List...) {
 				key := string(item.UID)
 				if key == "" || seen[key] {
@@ -117,7 +118,7 @@ func (s *Server) audience(w http.ResponseWriter, r *http.Request) {
 				seen[key] = true
 				out = append(out, item)
 			}
-			if len(data.List) == 0 || data.Info.Num > 0 && len(out) >= data.Info.Num {
+			if len(out) == before || len(data.List) == 0 || data.Info.Num > 0 && len(out) >= data.Info.Num {
 				break
 			}
 		}

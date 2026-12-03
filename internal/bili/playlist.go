@@ -188,6 +188,8 @@ func (c *Client) Import(ctx context.Context, source playlist.Source) ([]playlist
 	type listing struct {
 		BV       string      `json:"bvid"`
 		CID      json.Number `json:"cid"`
+		Page     int         `json:"page"`
+		Videos   int         `json:"videos"`
 		Title    string      `json:"title"`
 		Duration int64       `json:"duration"`
 		Pic      string      `json:"pic"`
@@ -246,6 +248,43 @@ func (c *Client) Import(ctx context.Context, source playlist.Source) ([]playlist
 			cid := string(entry.CID)
 			if source.Kind == "favorites" {
 				cid = ""
+			}
+			if (entry.Page > 1 || entry.Videos > 1) && len(tracks) < 10000 {
+				if detail, err := c.Detail(ctx, entry.BV); err == nil && len(detail.Pages) > 1 {
+					expanded := 0
+					for _, p := range detail.Pages {
+						if !radio.Positive(string(p.CID)) || len(tracks) >= 10000 {
+							continue
+						}
+						title := entry.Title
+						if title == "" {
+							title = detail.Title
+						}
+						if p.Title != "" {
+							title += " · " + p.Title
+						}
+						partUID := uid
+						if partUID == "" {
+							partUID = string(detail.Owner.UID)
+						}
+						artist := entry.Upper.Name
+						if artist == "" {
+							artist = detail.Owner.Name
+						}
+						partCover := cover
+						if partCover == "" {
+							partCover = detail.Cover
+						}
+						tracks = append(tracks, playlist.Track{
+							ID: entry.BV + ":" + string(p.CID), BVID: entry.BV, CID: string(p.CID),
+							Title: title, Duration: p.Duration, UID: partUID, Artist: artist, Cover: partCover,
+						})
+						expanded++
+					}
+					if expanded > 0 {
+						continue
+					}
+				}
 			}
 			tracks = append(tracks, playlist.Track{ID: entry.BV, BVID: entry.BV, CID: cid, Title: entry.Title, Duration: entry.Duration, UID: uid, Artist: entry.Upper.Name, Cover: cover})
 		}

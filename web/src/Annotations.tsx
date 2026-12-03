@@ -1,4 +1,4 @@
-import {useEffect,useState,type RefObject} from 'react'
+import {useEffect,useRef,useState,type RefObject} from 'react'
 import {BookmarkPlus, ScanLine} from 'lucide-react'
 import {api,APIError,query} from './api'
 import {errorText} from './ui'
@@ -27,6 +27,9 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,cap
  const [notice,setNotice]=useState('')
  const [busy,setBusy]=useState(false)
  const [dirty,setDirty]=useState(false)
+ const refusionReq=useRef(0)
+ const refusionCtl=useRef<AbortController|null>(null)
+ useEffect(()=>()=>{refusionCtl.current?.abort()},[])
  useEffect(()=>{if(run)onRun?.(run)},[run])
  useEffect(()=>{setDraft(set);setDirty(false)},[set])
  const report=(e:unknown)=>setNotice(errorText(e,t))
@@ -85,13 +88,21 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,cap
  const refuse=async(presetName:string)=>{
   setPreset(presetName)
   if(!run)return
+  refusionCtl.current?.abort()
+  const ctl=new AbortController()
+  refusionCtl.current=ctl
+  const reqId=++refusionReq.current
   setBusy(true);setNotice('')
   try{
-   setFusion(await api<AnalysisRun>('/segments/refusion','POST',request(presetName)))
+   const next=await api<AnalysisRun>('/segments/refusion','POST',request(presetName),ctl.signal)
+   if(ctl.signal.aborted||reqId!==refusionReq.current)return
+   setFusion(next)
    decide({});setEdits([])
-  }catch(e){report(e)}finally{setBusy(false)}
+  }catch(e){if(!ctl.signal.aborted&&reqId===refusionReq.current)report(e)}
+  finally{if(reqId===refusionReq.current){refusionCtl.current=null;setBusy(false)}}
  }
  const start=async()=>{
+  refusionCtl.current?.abort();refusionCtl.current=null;refusionReq.current++
   setNotice('');decide({});setEdits([]);setFusion(undefined);setBusy(true)
   try{
    const result=await api<Job>('/segments/jobs','POST',request(preset))
@@ -123,7 +134,7 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,cap
     {canEdit&&<button aria-label={t('remove')} onClick={()=>change(draft.chapters,draft.marks_ms.filter(v=>v!==ms))}>×</button>}</span>)}
    {draft.marks_ms.length>=2&&<button disabled={!canEdit} onClick={()=>{
     const a=draft.marks_ms.at(-2)!,b=draft.marks_ms.at(-1)!
-    if(draft.chapters.some(c=>c.start_ms<b&&a<c.end_ms)){setNotice(t('stale'));return}
+    if(draft.chapters.some(c=>c.start_ms<b&&a<c.end_ms)){setNotice(t('chapterOverlap'));return}
     change([...draft.chapters,candidate(a,b)].sort((x,y)=>x.start_ms-y.start_ms))
    }}>{t('chapters')} +</button>}
   </div>}
@@ -146,7 +157,7 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,cap
   {preset==='custom'&&<div className="button-row">
    <label>{t('freezeNoise')} <input type="number" min={.001} max={.05} step={.001} value={freezeNoise} onChange={e=>setFreezeNoise(+e.target.value)}/></label>
    <label>{t('freezeWindow')} <input type="number" min={1} max={120} step={1} value={freeze} onChange={e=>setFreeze(+e.target.value)}/></label>
-   {run&&<button disabled={busy||!canEdit} onClick={()=>void refuse('custom')}>{t('refuse')}</button>}
+   {run&&<button disabled={busy||!canEdit} onClick={()=>void refuse('custom')}>{t('recomputeSignals')}</button>}
   </div>}
   {run?.missing_inputs.length? <p role="status" className="notice">{t('insufficient')} · {run.missing_inputs.join(' / ')}</p>:null}
   {needsTools&&<MediaTools t={t} owner={owner} capability={capability} onInstalled={onToolsInstalled} compact/>}
@@ -178,7 +189,10 @@ export function Annotations({path,media,set,setValue,video,markRef,t,canEdit,cap
     {edited&&<button onClick={()=>setEdits(v=>v.filter(e=>e.candidate_id!==c.candidate_id&&e.with_candidate_id!==c.candidate_id))}>{t('cancel')}</button>}
    </div>
   })}
-  {!!run?.candidates.length&&<button className="primary" disabled={!canEdit||busy||dirty||!Object.keys(decisions).length&&!edits.length} onClick={()=>void apply()}>{t('apply')}</button>}
+  {!!run?.candidates.length&&<div className="button-row">
+   <button className="primary" title={dirty?t('saveBeforeApply'):undefined} disabled={!canEdit||busy||dirty||!Object.keys(decisions).length&&!edits.length} onClick={()=>void apply()}>{t('apply')}</button>
+   {dirty&&<small className="subtle">{t('saveBeforeApply')}</small>}
+  </div>}
   {notice&&<p role="alert">{notice}</p>}
  </section>
 }

@@ -57,6 +57,20 @@ func validEncoding(h http.Header) bool {
 func (b *Broker) relay(w http.ResponseWriter, req *http.Request, r Resource) error {
 	byteRange, ifRange := req.Header.Get("Range"), req.Header.Get("If-Range")
 	res, err := b.Fetch(req.Context(), r, req.Method, byteRange, ifRange)
+	if (r.Purpose == Image || r.Purpose == WeiboImage) && req.Context().Err() == nil &&
+		(err != nil || (res != nil && (res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504))) {
+		if res != nil && res.Body != nil {
+			res.Body.Close()
+		}
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return req.Context().Err()
+		case <-timer.C:
+		}
+		res, err = b.Fetch(req.Context(), r, req.Method, byteRange, ifRange)
+	}
 	if err != nil {
 		return err
 	}

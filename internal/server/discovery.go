@@ -2,9 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +77,38 @@ func (s *Server) discoveryRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET "+api+"/discovery/rosters", s.groupRosters)
 	m.HandleFunc("POST "+api+"/discovery/rosters", s.groupRosters)
 }
+var liveRoomURLPattern = regexp.MustCompile(`(?i)(?:^|\s)(?:https?://)?live\.bilibili\.com/(?:(?:blanc|h5)/)?([1-9][0-9]{0,19})(?:[/?#\s]|$)`)
+
+func parseDiscoveryRoomInput(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if roomID(trimmed) {
+		return trimmed
+	}
+	candidate := trimmed
+	if strings.HasPrefix(strings.ToLower(candidate), "live.bilibili.com/") {
+		candidate = "https://" + candidate
+	}
+	if u, err := url.Parse(candidate); err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Hostname(), "live.bilibili.com") {
+		seg := strings.Trim(u.Path, "/")
+		lower := strings.ToLower(seg)
+		if strings.HasPrefix(lower, "blanc/") {
+			seg = seg[len("blanc/"):]
+		} else if strings.HasPrefix(lower, "h5/") {
+			seg = seg[len("h5/"):]
+		}
+		if i := strings.IndexByte(seg, '/'); i >= 0 {
+			seg = seg[:i]
+		}
+		if roomID(seg) {
+			return seg
+		}
+	}
+	if m := liveRoomURLPattern.FindStringSubmatch(trimmed); len(m) == 2 && roomID(m[1]) {
+		return m[1]
+	}
+	return trimmed
+}
+
 func (s *Server) discoverRooms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out := []roomCard{}
@@ -88,10 +122,7 @@ func (s *Server) discoverRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	switch q.Get("source") {
 	case "room":
-		value := q.Get("room_id")
-		if u, err := url.Parse(value); err == nil && u.Scheme == "https" && u.Host == "live.bilibili.com" {
-			value = strings.Trim(u.Path, "/")
-		}
+		value := parseDiscoveryRoomInput(q.Get("room_id"))
 		info, err := s.resolveRoom(r.Context(), value)
 		if err != nil {
 			sendError(w, err)
@@ -104,7 +135,18 @@ func (s *Server) discoverRooms(w http.ResponseWriter, r *http.Request) {
 		add(c)
 	case "followed":
 		page, _ := strconv.Atoi(q.Get("page"))
-		list, total, err := s.Bili.Followings(r.Context(), max(1, page))
+		page = max(1, page)
+		if res, err := s.Bili.LiveFollowings(r.Context(), page); err == nil {
+			for _, c := range res.Rooms {
+				add(roomCard{ID: string(c.Room), UID: string(c.UID), Name: c.Name, Title: c.Title, Avatar: c.Face, Live: true})
+			}
+			write(w, 200, map[string]any{"rooms": out, "has_more": res.HasMore, "total": res.LiveCount, "page_size": 29})
+			return
+		} else if errors.Is(err, bili.ErrLogin) || errors.Is(err, bili.ErrCooldown) || r.Context().Err() != nil {
+			sendError(w, err)
+			return
+		}
+		list, total, err := s.Bili.Followings(r.Context(), page)
 		if err != nil {
 			sendError(w, err)
 			return
@@ -127,6 +169,7 @@ func (s *Server) discoverRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	case "recommended":
 		page, _ := strconv.Atoi(q.Get("page"))
+		page = max(1, page)
 		area := q.Get("area_id")
 		if area == "" {
 			area = "0"
@@ -147,16 +190,18 @@ func (s *Server) discoverRooms(w http.ResponseWriter, r *http.Request) {
 				Title string
 				Face  string
 			}
-			More int `json:"has_more"`
+			More  int `json:"has_more"`
+			Count int `json:"count"`
 		}
-		if err := s.Bili.Get(r.Context(), bili.Live, "/room/v3/area/getRoomList", url.Values{"parent_area_id": {parent}, "area_id": {area}, "page": {strconv.Itoa(max(page, 1))}, "page_size": {"30"}, "sort_type": {"online"}}, false, &data); err != nil {
+		if err := s.Bili.GetCached(r.Context(), bili.Live, "/room/v3/area/getRoomList", url.Values{"parent_area_id": {parent}, "area_id": {area}, "page": {strconv.Itoa(page)}, "page_size": {"30"}, "sort_type": {"online"}}, false, 15*time.Second, &data); err != nil {
 			sendError(w, err)
 			return
 		}
 		for _, c := range data.List {
 			add(roomCard{ID: string(c.ID), UID: string(c.UID), Name: c.Name, Title: c.Title, Avatar: c.Face, Live: true})
 		}
-		write(w, 200, map[string]any{"rooms": out, "has_more": data.More == 1})
+		hasMore := data.More == 1 || (data.Count > 0 && page*30 < data.Count) || (data.Count == 0 && len(data.List) == 30)
+		write(w, 200, map[string]any{"rooms": out, "has_more": hasMore, "total": data.Count, "page_size": 30})
 		return
 	case "roster":
 		registry, err := s.registry.Members(r.Context())

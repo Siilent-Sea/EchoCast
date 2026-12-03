@@ -52,8 +52,8 @@ case "$os_name" in
     windows)
         cp "$out/echocast-update-$os_name-$arch.exe" "$out/EchoCast-$version-Windows-$arch.exe"
         cp "$out/echocast-update-$os_name-$arch.exe" "$work/EchoCast.exe"
-        cp packaging/windows/EchoCastTray.ps1 LICENSE README.md "$work/"
-        (cd "$work" && zip -q "$out/EchoCast-$version-Windows-$arch.zip" EchoCast.exe EchoCastTray.ps1 LICENSE README.md)
+        cp LICENSE README.md "$work/"
+        (cd "$work" && zip -q "$out/EchoCast-$version-Windows-$arch.zip" EchoCast.exe LICENSE README.md)
         ;;
     linux)
         cp "$out/echocast-update-$os_name-$arch" "$work/echocast"

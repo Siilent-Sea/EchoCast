@@ -86,6 +86,16 @@ func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
+	case "choose-folder":
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		path, err := desktop.ChooseFolder(ctx)
+		if err != nil {
+			problem(w, 503, "desktop_unavailable")
+			return
+		}
+		write(w, 200, map[string]string{"path": path})
+		return
 	case "register":
 		err = desktop.Register(exec, s.cfg.DataDir)
 		if err == nil {

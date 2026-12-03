@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -20,6 +22,7 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 	dir := t.TempDir()
 	var fingerprints atomic.Int32
 	var sendCalls atomic.Int32
+	var qrPolls atomic.Int32
 	transport := fixtureTransport(func(r *http.Request) (*http.Response, error) {
 		var data string
 		headers := make(http.Header)
@@ -33,8 +36,13 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 		case "/x/passport-login/web/qrcode/generate":
 			data = `{"url":"https://passport.bilibili.com/synthetic","qrcode_key":"synthetic-qr"}`
 		case "/x/passport-login/web/qrcode/poll":
+			attempt := qrPolls.Add(1)
 			if r.URL.Query().Get("qrcode_key") != "synthetic-qr" {
 				t.Error("QR endpoint did not receive provider key")
+			}
+			if attempt <= 2 {
+				data = `{"code":86090}`
+				break
 			}
 			data = `{"code":0}`
 			headers.Add("Set-Cookie", "SESSDATA=synthetic-session; Path=/; Secure")
@@ -90,7 +98,8 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer profile.Close()
-	s, err := newServer(Config{DataDir: profile.Dir}, fstest.MapFS{}, transport, nil)
+	var logs bytes.Buffer
+	s, err := newServer(Config{DataDir: profile.Dir, Logger: log.New(&logs, "", 0)}, fstest.MapFS{}, transport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +111,25 @@ func TestBilibiliOnboardingAndLoginRoutes(t *testing.T) {
 	if !strings.HasPrefix(qr["image"], "data:image/png;") || qr["id"] == "synthetic-qr" {
 		t.Fatal("QR not brokered as local image")
 	}
-	auth := jsonResponse[map[string]int](t, do("GET", "/auth/qr/poll?id="+qr["id"], nil), 200)
-	if auth["code"] != 0 || s.Bili.Generation() != 1 {
+	poll := func() map[string]int {
+		return jsonResponse[map[string]int](t, do("GET", "/auth/qr/poll?id="+qr["id"], nil), 200)
+	}
+	for range 2 {
+		if poll()["code"] != 86090 || s.Bili.Generation() != 0 {
+			t.Fatal("waiting for phone confirmation must not switch account")
+		}
+	}
+	auth := poll()
+	if auth["code"] != 0 || auth["account_gen"] != 1 || s.Bili.Generation() != 1 {
 		t.Fatal("QR did not activate credentials")
+	}
+	retry := poll()
+	if retry["code"] != 0 || retry["account_gen"] != 1 || s.Bili.Generation() != 1 || qrPolls.Load() != 3 {
+		t.Fatal("a browser retry must return the saved result without consuming the QR again")
+	}
+	if strings.Count(logs.String(), "bilibili_qr_scanned") != 1 || strings.Count(logs.String(), "bilibili_qr_session_saved") != 1 ||
+		strings.Contains(logs.String(), "synthetic-") || strings.Contains(logs.String(), qr["id"]) {
+		t.Fatal("QR logs must report transitions once and omit private data")
 	}
 	status := jsonResponse[map[string]any](t, do("GET", "/auth/status", nil), 200)
 	if status["logged_in"] != true || status["uid"] != "7001" {

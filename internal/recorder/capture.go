@@ -26,7 +26,7 @@ type Dependencies struct {
 	Index    *store.Document[Index]
 	Settings func() (Settings, []Room)
 	Root     func(string) (store.RootGrant, bool)
-	Resolve  func(context.Context, Room) (Source, error)
+	Resolve  func(context.Context, Room, int) (Source, error)
 	Capture  func(context.Context, Source, io.Writer) (string, error)
 	Chat     func(string) (<-chan danmaku.Event, func(), error)
 	Cover    func(context.Context, string, io.Writer) error
@@ -266,7 +266,7 @@ func (m *Manager) monitor() {
 					continue
 				}
 				ctx, cancel := context.WithTimeout(m.ctx, 6*time.Second)
-				source, err := m.dep.Resolve(ctx, room)
+				source, err := m.dep.Resolve(ctx, room, 0)
 				cancel()
 				if err == nil {
 					if source.Live {
@@ -304,11 +304,11 @@ func (m *Manager) record(s *session) {
 		m.mu.Unlock()
 		m.notify()
 	}()
-	for failures := 0; s.ctx.Err() == nil; {
+	for failures, attempt := 0, 0; s.ctx.Err() == nil; {
 		cfg, _ := m.dep.Settings()
 		cfg.Root = s.root.ID
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-		source, err := m.dep.Resolve(ctx, room)
+		source, err := m.dep.Resolve(ctx, room, attempt)
 		cancel()
 		if s.ctx.Err() != nil {
 			return
@@ -329,9 +329,15 @@ func (m *Manager) record(s *session) {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if err == nil && strings.HasSuffix(last, "_split") {
+			if err == nil {
+				// A playable, successfully closed fragment ends a streak of failed
+				// attempts, including when the upstream ends before a planned split.
 				failures = 0
-				continue
+				if strings.HasSuffix(last, "_split") {
+					continue
+				}
+			} else if last == "stream_ended" {
+				attempt++
 			}
 		}
 		if err != nil || last == "stream_ended" {
@@ -431,10 +437,11 @@ func (m *Manager) fragment(s *session, cfg Settings, room Room, source Source) (
 	go func() { chatDone <- m.sidecar(ctx, directory, item) }()
 	metered := make(chan struct{})
 	go func() { defer close(metered); m.measure(ctx, s, cfg, source, root, f, item.Started) }()
-	item.Finalization, err = m.dep.Capture(ctx, source, f)
+	finalization, err := m.dep.Capture(ctx, source, f)
 	cancel()
 	<-metered
 	item.SidecarState = <-chatDone
+	item.Finalization = finalization
 	syncErr := f.Sync()
 	size, _ := f.Stat()
 	f.Close()
@@ -512,7 +519,7 @@ func (m *Manager) measure(ctx context.Context, s *session, cfg Settings, source 
 				continue
 			}
 			inspect, cancel := context.WithTimeout(ctx, 4*time.Second)
-			current, err := m.dep.Resolve(inspect, s.status.Room)
+			current, err := m.dep.Resolve(inspect, s.status.Room, 0)
 			cancel()
 			if err == nil && current.Live && current.Title != "" && current.Title != source.Title {
 				cut("title_split", false)

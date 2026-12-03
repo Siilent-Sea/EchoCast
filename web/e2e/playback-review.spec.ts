@@ -1,0 +1,111 @@
+import {test,expect,openWorkspace,vod} from './runtime'
+import type {Revision} from '../src/types'
+
+test('paused radio keeps its manual position after reload and workspace changes',async({app,page})=>{
+ await app.add()
+ await page.goto(app.origin+'/#radio')
+ const player=page.locator('.player')
+ const video=player.locator('video')
+ await expect.poll(()=>video.evaluate(v=>v instanceof HTMLVideoElement&&!v.paused&&v.readyState>=2)).toBe(true)
+ await player.getByRole('button',{name:'设置',exact:true}).click()
+ await page.getByRole('combobox',{name:'播放速度'}).selectOption('1.5')
+ await player.getByRole('button',{name:'设置',exact:true}).click()
+ await player.getByRole('button',{name:'暂停',exact:true}).click()
+ const slider=player.getByRole('slider',{name:'向前跳转'})
+ await slider.click({position:{x:Math.floor((await slider.boundingBox())!.width*.4),y:6}})
+ await expect.poll(()=>video.evaluate(v=>v instanceof HTMLVideoElement&&Math.abs(v.currentTime-24)<1)).toBe(true)
+ const reload=page.waitForRequest(r=>r.url().includes('/radio/playplan?'))
+ await player.getByRole('button',{name:'重载媒体',exact:true}).click()
+ expect(new URL((await reload).url()).searchParams.get('fresh')).toBe('1')
+ const pausedNearBookmark=()=>video.evaluate(v=>v instanceof HTMLVideoElement&&v.paused&&v.readyState>=2&&Math.abs(v.currentTime-24)<1)
+ await expect.poll(pausedNearBookmark).toBe(true)
+ await expect.poll(()=>video.evaluate(v=>(v as HTMLVideoElement).playbackRate)).toBe(1.5)
+ await openWorkspace(page,'歌单')
+ await openWorkspace(page,'录播电台')
+ await expect.poll(pausedNearBookmark).toBe(true)
+ await player.getByRole('button',{name:'播放',exact:true}).click()
+ await expect(player.locator('.onair')).toHaveText('手动定位')
+})
+
+test('radio lists sibling pages in video order and links to the selected original',async({app,page})=>{
+ await app.add()
+ // The playback fixture contains one real clip. Give that clip a sibling in
+ // the schedule so the browser can exercise page selection independently.
+ await page.route('**/radio/schedule?*',async route=>{
+  const response=await route.fetch()
+  const rev:Revision=await response.json()
+  const original={...rev.parts[0],page:1}
+  const sibling={...original,page:2,cid:'81001235',title:'Fixture part two'}
+  await route.fulfill({json:{...rev,parts:[sibling,original],activation_epoch:Math.floor(Date.now()/1000),total_cycle_sec:120}})
+ })
+ await page.route('**/radio/playplan?*',async route=>{
+  const url=new URL(route.request().url())
+  url.searchParams.set('part_id',vod)
+  await route.continue({url:url.href})
+ })
+ await page.goto(app.origin+'/#radio')
+ const choices=page.locator('.stage-actions select')
+ await expect(choices).toHaveValue('BVTEST123456_81001235')
+ await expect(choices.locator('option').first()).toHaveAttribute('value',vod)
+ const link=page.locator('.stage-actions').getByRole('link',{name:'在哔哩哔哩打开'})
+ await expect(link).toHaveAttribute('href','https://www.bilibili.com/video/BVTEST123456/?p=2')
+ await choices.selectOption(vod)
+ await expect(link).toHaveAttribute('href','https://www.bilibili.com/video/BVTEST123456/?p=1')
+ await expect(choices.locator('..')).toContainText('1/2')
+})
+
+test('creating a second playlist keeps its own detail selected',async({app,page})=>{
+ await app.add()
+ const library=await app.request<{revision:number}>('/playlists')
+ const previous=await app.request<{playlist:{id:string}}>('/playlists','POST',{expected_revision:library.revision,name:'First list'})
+ await page.goto(app.origin+'/#playlist')
+ const select=page.getByRole('combobox',{name:'歌单',exact:true})
+ await expect(select).toHaveValue(previous.playlist.id)
+ await expect(page.getByRole('button',{name:'重命名'})).toBeVisible()
+ let oldRequests=0
+ page.on('request',req=>{if(new URL(req.url()).pathname.endsWith('/playlists/'+previous.playlist.id))oldRequests++})
+ await page.getByRole('button',{name:'新建歌单'}).click()
+ const dialog=page.getByRole('dialog')
+ await dialog.getByRole('textbox').fill('Second list')
+ await dialog.getByRole('button',{name:'保存',exact:true}).click()
+ await expect(select.locator('option:checked')).toContainText('Second list')
+ await expect(page.getByRole('button',{name:'重命名'})).toBeEnabled()
+ expect(oldRequests).toBe(0)
+})
+
+// Legacy preferences are inherited until a workspace saves its own values.
+test('live and radio remember independent audio preferences',async({app,page})=>{
+ await app.add()
+ await page.addInitScript(()=>{
+  localStorage.setItem('echocast-volume','0.32')
+  localStorage.setItem('echocast-muted','true')
+ })
+ await page.goto(app.origin+'/#radio')
+ const video=page.locator('.player video')
+ const readAudio=()=>video.evaluate(el=>{const v=el as HTMLVideoElement;return [v.volume,v.muted]})
+ await expect.poll(readAudio).toEqual([.32,true])
+ const toggle=page.locator('.volume-group button')
+ await toggle.click()
+ const level=page.locator('.volume-pop input')
+ await level.fill('0.67')
+ await expect.poll(readAudio).toEqual([.67,false])
+ await openWorkspace(page,'直播间')
+ await expect.poll(readAudio).toEqual([.32,true])
+ await openWorkspace(page,'录播电台')
+ await expect.poll(readAudio).toEqual([.67,false])
+})
+
+test('dashboard retains a song after a rejected add and clears it after success',async({app,page})=>{
+ await app.add()
+ await page.goto(app.origin+'/#dashboard')
+ const draft=page.getByRole('textbox',{name:'歌曲'})
+ await draft.fill('fixture request')
+ await page.route('**/dashboard/*/queue',route=>route.fulfill({status:409,json:{error:{code:'revision_conflict'}}}),{times:1})
+ await draft.press('Enter')
+ await expect(page.getByRole('alert')).toBeVisible()
+ await expect(draft).toHaveValue('fixture request')
+ const panel=page.locator('.dashboard-panel').filter({has:draft})
+ await panel.locator('form button').first().click()
+ await expect(draft).toHaveValue('')
+ await expect(panel.locator('.event-row')).toContainText('fixture request')
+})

@@ -41,7 +41,7 @@ func (s *Server) initializeRecorder() {
 	s.recorder = recorder.New(s.ctx, d)
 	s.recorder.Run()
 }
-func (s *Server) recordingSource(ctx context.Context, room recorder.Room) (recorder.Source, error) {
+func (s *Server) recordingSource(ctx context.Context, room recorder.Room, attempt int) (recorder.Source, error) {
 	info, err := s.Bili.Room(ctx, room.ID)
 	if err != nil {
 		return recorder.Source{}, err
@@ -60,6 +60,9 @@ func (s *Server) recordingSource(ctx context.Context, room recorder.Room) (recor
 	plan, err := s.Bili.LivePlan(ctx, s.Broker, room.ID, qn, false)
 	if err != nil {
 		return source, err
+	}
+	if i := attempt % (1 + len(plan.Fallbacks)); i > 0 {
+		plan = plan.Fallbacks[i-1]
 	}
 	handle := plan.Handle
 	if plan.Transport == "ws-flv" {
@@ -177,7 +180,7 @@ func (s *Server) recorderRooms(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "revision_required")
 		return
 	}
-	profiles, _, err := s.Bili.Probe(r.Context(), req.Value)
+	profiles, _, err := s.Bili.ProbeRooms(r.Context(), req.Value)
 	if err != nil {
 		sendError(w, err)
 		return

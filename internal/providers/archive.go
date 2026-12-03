@@ -48,6 +48,7 @@ type ArchiveResult struct {
 	ScannedRows  int     `json:"scanned_rows"`
 	Total        int     `json:"provider_total"`
 	Complete     bool    `json:"complete"`
+	Exhausted    bool    `json:"exhausted"`
 	Partial      bool    `json:"partial"`
 	Scope        string  `json:"scope"`
 }
@@ -103,6 +104,7 @@ func (a *Archive) Viewer(ctx context.Context, viewer, streamer string, startPage
 			result.Entries = append(result.Entries, entry)
 		}
 		if len(rows) < 50 || total > 0 && page*50 >= total {
+			result.Exhausted = true
 			result.Complete = startPage <= 1
 			// The provider has no more rows, so another request would duplicate known coverage.
 			break

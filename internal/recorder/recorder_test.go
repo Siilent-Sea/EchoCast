@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"echocast/internal/danmaku"
@@ -56,6 +58,27 @@ func TestTemplateContainmentAndWebhookPolicy(t *testing.T) {
 		t.Fatalf("private webhook: %v", err)
 	}
 }
+func TestTemplatePreservesBracesInDataAndFitsUnicodeNames(t *testing.T) {
+	cfg := Defaults()
+	cfg.CustomTemplate = true
+	cfg.Template = "{{ name }}/{{ title }}"
+	s, err := RenderTemplate(cfg, Room{Name: "an {artist}"}, strings.Repeat("📻", 70), time.Now(), 1)
+	if err != nil || !strings.HasPrefix(s, "an {artist}/") {
+		t.Fatalf("template rejected room metadata: %q %v", s, err)
+	}
+	dir := t.TempDir()
+	stem := filepath.Join(dir, filepath.FromSlash(s))
+	if err := os.MkdirAll(filepath.Dir(stem), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stem+"-18446744073709551615-12345678 (9999).flv", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Template = "{{ unknown }}"
+	if _, err := RenderTemplate(cfg, Room{}, "", time.Now(), 1); !errors.Is(err, ErrSettings) {
+		t.Fatalf("unknown variable: %v", err)
+	}
+}
 func TestConcurrentSplitStopDiskPressureAndSidecar(t *testing.T) {
 	scratch := t.TempDir()
 	data := filepath.Join(scratch, "profile")
@@ -83,7 +106,7 @@ func TestConcurrentSplitStopDiskPressureAndSidecar(t *testing.T) {
 	m := New(context.Background(), Dependencies{
 		Now: func() time.Time { return time.Unix(0, now.Load()) }, DataDir: data, Index: doc, Settings: func() (Settings, []Room) { return cfg, []Room{room} },
 		Root:    func(id string) (store.RootGrant, bool) { return root, id == root.ID },
-		Resolve: func(context.Context, Room) (Source, error) { return Source{Live: true, Title: "Test"}, nil },
+		Resolve: func(context.Context, Room, int) (Source, error) { return Source{Live: true, Title: "Test"}, nil },
 		Capture: func(ctx context.Context, _ Source, w io.Writer) (string, error) {
 			active.Add(1)
 			defer active.Add(-1)
@@ -201,6 +224,18 @@ func TestConcurrentSplitStopDiskPressureAndSidecar(t *testing.T) {
 	if err != nil || len(recovered) != 1 || recovered[0].Text != "complete" {
 		t.Fatalf("recovered sidecar %v %v", recovered, err)
 	}
+	dir, err = root.Output(data, item.RelativeDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile(item.SidecarName, []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?><i>\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir.Close()
+	emptyTruncated, err := m.Danmaku(item.ID)
+	if err != nil || len(emptyTruncated) != 0 {
+		t.Fatalf("header-only truncated sidecar should return empty list, got %v %v", emptyTruncated, err)
+	}
 }
 func TestKeyframeSeekWithTruncatedTail(t *testing.T) {
 	file, err := os.Create(filepath.Join(t.TempDir(), "crash.flv"))
@@ -232,4 +267,50 @@ func TestKeyframeSeekWithTruncatedTail(t *testing.T) {
 	if bytes.Contains(output.Bytes(), []byte{9, 0, 0, 5, 0, 12, 228}) {
 		t.Fatal("partial tag copied")
 	}
+}
+
+func TestHealthyReconnectsKeepUsingWorkingSource(t *testing.T) {
+	data, output := t.TempDir(), t.TempDir()
+	index, err := store.Open(filepath.Join(data, "recordings.json"), Index{Schema: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := store.RootGrant{ID: "out", Path: output, Permissions: []string{"create-output", "read-media"}}
+	room := Room{ID: "1", UID: "2", Name: "Fixture"}
+	cfg := Defaults()
+	cfg.Root = root.ID
+	synctest.Test(t, func(t *testing.T) {
+		attempts := make(chan int, 12)
+		m := New(t.Context(), Dependencies{
+			DataDir: data, Index: index, Root: func(string) (store.RootGrant, bool) { return root, true },
+			Settings: func() (Settings, []Room) { return cfg, []Room{room} },
+			Disk:     func(string) (string, uint64, error) { return "fixture", 2 << 30, nil },
+			Resolve: func(ctx context.Context, _ Room, n int) (Source, error) {
+				attempts <- n
+				return Source{URL: fmt.Sprint(n), Live: true}, nil
+			},
+			Capture: func(_ context.Context, s Source, dst io.Writer) (string, error) {
+				if s.URL == "0" {
+					return "natural", errors.New("unavailable primary")
+				}
+				_, err := dst.Write(captureFixture())
+				return "natural", err
+			},
+			Chat: func(string) (<-chan danmaku.Event, func(), error) { return nil, func() {}, nil },
+		})
+		defer m.Close()
+		if err := m.Start(room, false); err != nil {
+			t.Fatal(err)
+		}
+		for n := 0; n < 9; n++ {
+			select {
+			case attempt := <-attempts:
+				if attempt != min(n, 1) {
+					t.Fatalf("attempt %d used source %d", n, attempt)
+				}
+			case <-time.After(70 * time.Second):
+				t.Fatalf("recording stopped after %d resolves: %+v", n, m.Status())
+			}
+		}
+	})
 }

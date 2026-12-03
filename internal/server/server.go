@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"echocast/internal/ffmpeg"
 	"echocast/internal/media"
 	"echocast/internal/playlist"
+	"echocast/internal/profiledata"
 	"echocast/internal/providers"
 	"echocast/internal/radio"
 	"echocast/internal/recorder"
@@ -37,6 +39,8 @@ import (
 const api = "/api/v1"
 
 type Config struct {
+	Profile                                               profiledata.Selection
+	MigrateProfile                                        func(string)
 	toolInstallOptions                                    ffmpeg.InstallOptions
 	PublicURL                                             string
 	OpenConsole                                           func()
@@ -67,6 +71,7 @@ type Settings struct {
 	Order          string            `json:"order"`
 	Muted          bool              `json:"default_muted"`
 	Skip           bool              `json:"skip_silence"`
+	UpdateMirror   string            `json:"update_mirror,omitempty"`
 	AutoUpdate     bool              `json:"auto_update"`
 	ShortcutSeed   int               `json:"shortcut_seed"`
 	Shortcuts      map[string]string `json:"shortcuts"`
@@ -76,7 +81,7 @@ type Settings struct {
 var actions = []string{"play", "mute", "volumeUp", "volumeDown", "seekBack", "seekForward", "theater", "fullscreen", "random", "radio", "live"}
 
 func defaults() Settings {
-	return Settings{Schema: 1, Recorder: recorder.Defaults(), RecorderRooms: []recorder.Room{}, Seed: store.ID(), Epoch: time.Now().Unix(), Channels: []bili.Channel{}, Roots: []store.RootGrant{}, Switcher: "dots", Startup: "radio", Order: "chronological",
+	return Settings{Schema: 1, Recorder: recorder.Defaults(), RecorderRooms: []recorder.Room{}, Seed: store.ID(), Epoch: time.Now().Unix(), Channels: []bili.Channel{}, Roots: []store.RootGrant{}, Switcher: "list", Startup: "radio", Order: "chronological",
 		Muted: true, ShortcutSeed: 1, Shortcuts: defaultShortcuts(), Categories: map[string]string{}}
 }
 
@@ -84,6 +89,7 @@ type Server struct {
 	remux                     remuxCache
 	tray                      *desktop.Tray
 	updater                   *updater.Service
+	update                    updateState
 	archive                   *providers.Archive
 	agencies                  *providers.AgencyDirectory
 	weibo                     *providers.Weibo
@@ -140,7 +146,9 @@ func New(cfg Config, spa fs.FS) (*Server, error) {
 	return newServer(cfg, spa, cfg.smokeAPI, cfg.smokeMedia)
 }
 func newServer(cfg Config, spa fs.FS, upstream, stream http.RoundTripper) (*Server, error) {
-	settings, err := store.Open(filepath.Join(cfg.DataDir, "config.json"), defaults())
+	initial := defaults()
+	initial.Tray = runtime.GOOS == "windows" && cfg.Profile.Path != ""
+	settings, err := store.Open(filepath.Join(cfg.DataDir, "config.json"), initial)
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +261,8 @@ func (s *Server) Close() {
 	s.recorder.Close()
 	s.installer.Close()
 	s.cancel()
+	s.update.close()
+	s.updater.Close()
 	s.registry.Close()
 	s.Broker.Close()
 	s.jobs.Close()
@@ -444,6 +454,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST "+api+"/diagnostics/report", s.diagnostics)
 	m.HandleFunc("GET "+api+"/updates/check", s.updates)
 	m.HandleFunc("POST "+api+"/updates/install", s.installUpdate)
+	m.HandleFunc("GET "+api+"/updates/status", s.updateStatus)
+	m.HandleFunc("POST "+api+"/updates/cancel", s.cancelUpdate)
+	m.HandleFunc("POST "+api+"/desktop/migrate-profile", s.migrateProfile)
 	m.HandleFunc("GET "+api+"/ws/events", s.events.serve)
 	for _, name := range []media.Purpose{media.Media, media.Image, media.WeiboImage, media.HLS, media.MPD, media.FLV} {
 		m.HandleFunc("GET "+api+"/proxy/"+string(name)+"/{handle}", func(w http.ResponseWriter, r *http.Request) { s.proxy(w, r, name) })
@@ -487,7 +500,19 @@ func (s *Server) streamFLV(w http.ResponseWriter, r *http.Request, res media.Res
 	defer cancel()
 	s.streams.Add(1)
 	defer s.streams.Add(-1)
+	var headerTimedOut atomic.Bool
+	headerTimer := time.AfterFunc(6*time.Second, func() {
+		headerTimedOut.Store(true)
+		cancel()
+	})
 	remote, err := s.Broker.Fetch(ctx, res, "GET", "", "")
+	if !headerTimer.Stop() || headerTimedOut.Load() {
+		if remote != nil && remote.Body != nil {
+			remote.Body.Close()
+		}
+		problem(w, 502, "live_stream_unavailable")
+		return
+	}
 	if err != nil {
 		sendError(w, err)
 		return

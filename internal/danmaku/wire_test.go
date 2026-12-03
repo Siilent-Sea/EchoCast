@@ -92,3 +92,35 @@ func TestIntegerCountersFromDecimalWireNumbers(t *testing.T) {
 		t.Fatalf("decimal gift: %+v", event)
 	}
 }
+
+func TestDanmakuAndInteractDedupIDs(t *testing.T) {
+	withExtra := []byte(`{"cmd":"DANMU_MSG","info":[[0,1,25,555,1700000123000,0,0,0,0,0,0,0,0,null,null,{"extra":"{\"id_str\":\"dm-unique-42\"}"}],"hello",[1001,"alice",0]]}`)
+	ev, ok := JSON(withExtra)
+	if !ok || ev.ID != "dm-unique-42" || ev.TS != 1700000123000 {
+		t.Fatalf("expected extra id_str, got %+v", ev)
+	}
+	fallback := []byte(`{"cmd":"DANMU_MSG","info":[[0,1,25,555,1700000456000],"world",[1002,"bob",0]]}`)
+	ev2, ok := JSON(fallback)
+	if !ok || ev2.ID != "1002:1700000456000:world" {
+		t.Fatalf("expected fallback danmaku ID, got %+v", ev2)
+	}
+	interact, ok := JSON([]byte(`{"cmd":"INTERACT_WORD","data":{"uid":2001,"uname":"carol","timestamp":1700000789,"msg_type":2}}`))
+	if !ok || interact.ID != "2001:1700000789:2" {
+		t.Fatalf("expected interact fallback ID, got %+v", interact)
+	}
+	intField := func(data []byte, key protowire.Number, value uint64) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(data, key, protowire.VarintType), value)
+	}
+	stringField := func(data []byte, key protowire.Number, value string) []byte {
+		return protowire.AppendString(protowire.AppendTag(data, key, protowire.BytesType), value)
+	}
+	pb := intField(nil, 1, 3001)
+	pb = stringField(pb, 2, "dave")
+	pb = intField(pb, 5, 1)
+	pb = intField(pb, 7, 1700000999)
+	v2Payload := fmt.Sprintf(`{"cmd":"INTERACT_WORD_V2","data":{"pb":%q}}`, base64.StdEncoding.EncodeToString(pb))
+	v2, ok := JSON([]byte(v2Payload))
+	if !ok || v2.ID != "3001:1700000999:1" {
+		t.Fatalf("expected INTERACT_WORD_V2 fallback ID, got %+v", v2)
+	}
+}

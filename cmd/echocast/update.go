@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"os"
@@ -19,11 +20,19 @@ import (
 	"echocast/internal/updater"
 )
 
-func restartArguments(profile string) []string {
-	values := append([]string{}, os.Args[1:]...)
-	return append(values, "--data-dir", profile, "--no-browser")
+func restartArguments(profile string, port int) []string {
+	args := []string{"--data-dir", profile, "--port", strconv.Itoa(port), "--no-browser"}
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "data-dir", "port", "no-browser", "apply-verified-update", "update-parent":
+		default:
+			args = append(args, "--"+f.Name+"="+f.Value.String())
+		}
+	})
+	return args
 }
-func launchUpdater(profile, id string) error {
+
+func launchUpdater(profile, id string, port int, resumeDefault bool) error {
 	source, err := os.Executable()
 	if err != nil {
 		return err
@@ -54,8 +63,11 @@ func launchUpdater(profile, id string) error {
 	}
 	// Keep the helper independent from the profile's server context.
 	args := []string{"--data-dir", profile, "--apply-verified-update", id, "--update-parent", strconv.Itoa(os.Getpid()), "--"}
-	args = append(args, restartArguments(profile)...)
+	args = append(args, restartArguments(profile, port)...)
 	cmd := exec.Command(path, args...)
+	// Carry restart metadata without adding flags to the replacement binary.
+	cmd.Env = append(os.Environ(), "ECHOCAST_UPDATE_RESTART=1",
+		"ECHOCAST_RESUME_DEFAULT_PROFILE="+strconv.FormatBool(resumeDefault))
 	if err := cmd.Start(); err != nil {
 		os.Remove(path)
 		return err
@@ -117,54 +129,43 @@ func applyUpdate(profile, id string, parent int, args []string) error {
 		return err
 	}
 	defer profileLock.Close()
-	start := func() (func(), error) {
+	start := func() error {
 		cmd := exec.Command(ticket.Target, args...)
 		if err := cmd.Start(); err != nil {
-			return nil, err
+			return err
 		}
 		done := make(chan struct{})
 		go func() { cmd.Wait(); close(done) }()
-		abort := func() {
-			if done == nil {
-				return
-			}
-			cmd.Process.Kill()
-			<-done
-		}
 		deadline := time.Now().Add(14 * time.Second)
 		for time.Now().Before(deadline) {
 			select {
 			case <-done:
-				return nil, errors.New("updated service exited before readiness")
+				return errors.New("updated service exited before readiness")
 			default:
 			}
 			i, err := readInstance(dir)
 			if err == nil && i.PID == cmd.Process.Pid && readVersion(i, m.Version) {
-				return abort, nil
+				return nil
 			}
 			time.Sleep(120 * time.Millisecond)
 		}
-		abort()
-		return nil, errors.New("updated service failed readiness")
+		cmd.Process.Kill()
+		<-done
+		return errors.New("updated service failed readiness")
 	}
-	swapped := false
 	err = updater.Swap(ticket, asset, func() error {
-		swapped = true
 		profileLock.Close()
-		_, err := start()
-		return err
+		return start()
 	})
-	if err != nil && swapped {
+	if err != nil {
+		profileLock.Close()
 		cmd := exec.Command(ticket.Target, args...)
 		if cmd.Start() == nil {
 			cmd.Process.Release()
 		}
 	}
 	if err == nil {
-		var registered bool
-		if b, readErr := os.ReadFile(filepath.Join(dir, "store", "desktop_protocol.json")); readErr == nil && json.Unmarshal(b, &registered) == nil && registered {
-			desktop.Register(ticket.Target, dir)
-		}
+		registerProfile(ticket.Target, dir)
 	}
 	if log, openErr := openLog(dir); openErr == nil {
 		if err != nil {
@@ -175,4 +176,14 @@ func applyUpdate(profile, id string, parent int, args []string) error {
 		log.Close()
 	}
 	return err
+}
+
+func registerProfile(exe, dir string) {
+	var registered bool
+	cleanDir := filepath.Clean(dir)
+	cleanExe := filepath.Clean(exe)
+	if b, err := os.ReadFile(filepath.Join(cleanDir, "store", "desktop_protocol.json")); err == nil &&
+		json.Unmarshal(b, &registered) == nil && registered {
+		desktop.Register(cleanExe, cleanDir)
+	}
 }

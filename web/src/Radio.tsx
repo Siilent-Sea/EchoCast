@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState,type RefObject} from 'react'
-import {AudioLines, BookOpen, ChevronLeft, ChevronRight, Clock3, ListMusic, PanelRight, RefreshCw, Shuffle} from 'lucide-react'
+import {AudioLines, BookOpen, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListMusic, ListPlus, PanelRight, RefreshCw, Shuffle} from 'lucide-react'
 import {api,query} from './api'
 import {Annotations} from './Annotations'
 import {Exports} from './Exports'
@@ -7,12 +7,13 @@ import {mse} from './media'
 import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
-import {partId,timestamp,type Annotation,type Capabilities,type AnalysisRun,type LatestAnalysis,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
+import {partId,programURL,timestamp,type Annotation,type Candidate,type Capabilities,type AnalysisRun,type LatestAnalysis,type MediaRef,type Part,type Plan,type Revision,type Root} from './types'
 import type {Key,T} from './i18n'
 
 export interface RadioEdit {uids:string[]; revision:Revision; part:Part}
 type ClockMode='followClock'|'manualOffset'|'paused'
-export type RadioResume={part:Part;revision:Revision;offset:number;mode:ClockMode;paused:boolean}
+type RunningMode=Exclude<ClockMode,'paused'>
+export type RadioResume={part:Part;revision:Revision;offset:number;mode:RunningMode;paused:boolean}
 type Item={part:Part;offset:number;serial:number}
 export const clock=(revision:Revision,now=Date.now()/1000):[Part,number]|undefined=>{
  if(!revision.total_cycle_sec)return
@@ -34,13 +35,14 @@ interface Props{
  left:boolean; right:boolean; setLeft:(v:boolean)=>void; setRight:(v:boolean)=>void
  annotationOpen:boolean; setAnnotation:(v:boolean)=>void; defaultMuted:boolean; canEdit:boolean
  capability?:Capabilities; owner:boolean; roots:Root[]; onToolsInstalled:()=>void; skip:boolean; onSkip:(v:boolean)=>void; onRefresh:(fresh:boolean)=>void; configRevision:number; onSettings:()=>void
+ channelLive?:boolean; catalogLoading?:boolean; onOpenLive?:()=>void; onAddToPlaylist?:(url:string)=>void
 }
 export function Radio(p:Props){
  const {t,revision,controls}=p
  const [item,setItem]=useState<Item>()
  const [pinned,setPinned]=useState<Revision>()
  const [mode,setMode]=useState<ClockMode>('followClock')
- const held=useRef<Exclude<ClockMode,'paused'>>('followClock')
+ const held=useRef<RunningMode>('followClock')
  const resumeKey=p.uids.join(',')
  const hold=useRef(false)
  const serial=useRef(0)
@@ -56,22 +58,28 @@ export function Radio(p:Props){
  const [override,setOverride]=useState<{part:Part;label:string}>()
  const [loadingOverride,setLoadingOverride]=useState(false)
  const [signalRun,setSignalRun]=useState<{ref:string;run:AnalysisRun}>()
- const [exportMode,setExportMode]=useState<'clips'|'cover'>()
+ const [exportDraft,setExportDraft]=useState<{mode:'clips'|'cover';refMedia:MediaRef;chapters:Candidate[];time:number}>()
  const [annotation,setAnnotation]=useState<{key:string;value:Annotation}>()
  const video=useRef<HTMLVideoElement>(null)
  const requested=useRef('')
  const setClockMode=(v:ClockMode)=>{
   if(v!=='paused')held.current=v
+  hold.current=v==='paused'
   setMode(v)
   const bookmark=p.resume.current.get(resumeKey)
-  if(bookmark){bookmark.mode=v;bookmark.paused=v==='paused'}
+  if(bookmark){bookmark.mode=held.current;bookmark.paused=hold.current}
  }
- const onPlay=(part:Part,offset:number,nextRevision:Revision,nextMode?:ClockMode)=>{
+ const manualSeek=()=>{
+  held.current='manualOffset'
+  setClockMode(hold.current?'paused':'manualOffset')
+ }
+ const onPlay=(part:Part,offset:number,nextRevision:Revision,nextMode:RunningMode=held.current,paused=false)=>{
   setPinned(nextRevision);p.onPin(nextRevision.revision_id)
-  p.resume.current.set(resumeKey,{part,revision:nextRevision,offset,mode:nextMode||mode,paused:hold.current})
+  held.current=nextMode
+  p.resume.current.set(resumeKey,{part,revision:nextRevision,offset,mode:nextMode,paused})
   if(p.resume.current.size>24)p.resume.current.delete(p.resume.current.keys().next().value!)
+  setClockMode(paused?'paused':nextMode)
   setItem({part,offset,serial:++serial.current})
-  if(nextMode)setClockMode(nextMode)
  }
  const align=()=>{
   if(!revision)return
@@ -81,9 +89,6 @@ export function Radio(p:Props){
  }
  const signature=p.uids.join(',')
  useEffect(()=>{
-  setItem(undefined);setPinned(undefined);setClockMode('followClock');setCategory('');setPage(1);requested.current=''
- },[signature])
- useEffect(()=>{
   if(!revision)return
   if(p.jump?.uids.join(',')===signature){
    onPlay(p.jump.part,0,p.jump.revision,'manualOffset');p.clearJump();return
@@ -91,9 +96,9 @@ export function Radio(p:Props){
   if(!item&&requested.current!==revision.revision_id){
    requested.current=revision.revision_id
    const resume=p.resume.current.get(resumeKey)
-   if(resume&&resume.mode!=='followClock'&&revision.parts.some(part=>partId(part)===partId(resume.part))){
-    hold.current=resume.paused
-    onPlay(resume.part,resume.offset,revision,resume.mode)
+   const savedPart=resume&&revision.parts.find(part=>partId(part)===partId(resume.part))
+   if(resume&&savedPart&&(resume.paused||resume.mode==='manualOffset')){
+    onPlay(savedPart,resume.offset,revision,resume.mode,resume.paused)
    }else align()
   }
  },[revision,item,p.jump,signature])
@@ -104,6 +109,8 @@ export function Radio(p:Props){
  },[revision,mode])
  const part=item?.part
  const id=part?partId(part):''
+ const related=useMemo(()=>pinned?.parts.filter(p=>p.bvid===part?.bvid)
+  .sort((a,b)=>(a.page??Infinity)-(b.page??Infinity))||[],[pinned,part?.bvid])
  const fetchSongs=(signal?:AbortSignal)=>{
   if(!revision)return
   void api<Record<string,number>>('/radio/song-programs'+query({revision_id:revision.revision_id}),'GET',undefined,signal)
@@ -146,7 +153,7 @@ export function Radio(p:Props){
  }
  const source=(signal:AbortSignal,qn:number,preferMSE:number,fresh=false)=>{
   if(!part)return Promise.reject(new Error('program_unavailable'))
-  return api<Plan>('/radio/playplan'+query({uid:part.uid,part_id:id,revision_id:pinned?.revision_id||'',qn,mse:preferMSE}),'GET',undefined,signal)
+  return api<Plan>('/radio/playplan'+query({uid:part.uid,part_id:id,revision_id:pinned?.revision_id||'',qn,mse:preferMSE,fresh:fresh?1:0}),'GET',undefined,signal)
  }
  const nextSong=(manual=false)=>{
   if(!item||!revision)return
@@ -222,7 +229,7 @@ export function Radio(p:Props){
   {songs&&!songIntervals.length&&<p className="subtle">{t('noSongs')}</p>}
   <div className="queue">
    {!chapters.length&&<p className="subtle">{t('noChapters')}</p>}
-   {chapters.map(c=><button className="queue-row" key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>
+   {chapters.map(c=><button className="queue-row" key={c.candidate_id} onClick={()=>{if(video.current){manualSeek();video.current.currentTime=c.start_ms/1000}}}>
     <time>{timestamp(c.start_ms/1000)}</time><span>{c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></span>
    </button>)}
   </div>
@@ -237,15 +244,19 @@ export function Radio(p:Props){
  </section>
  return <main className={'workbench radio-workbench '+(p.theater?'theater':'')}>
   {!p.theater&&<div className="workspace-head"><div>{part&&<p className="kicker"><AudioLines size={17}/> {t('radio')}</p>}<h1 title={part?.title}>{part?.title||t('radio')}</h1></div>
-   <div className="button-row"><button onClick={()=>p.onRefresh(true)} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button><button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button></div>
+   <div className="button-row">
+    {p.channelLive&&p.onOpenLive&&<button type="button" className="live-badge" onClick={p.onOpenLive}><i className="live-dot"/>{t('liveNow')} · {t('openInLive')}</button>}
+    <button onClick={()=>p.onRefresh(true)} disabled={!p.canEdit}><RefreshCw size={16}/>{t('refresh')}</button>
+    <button onClick={align} disabled={!revision?.parts.length}><Clock3 size={16}/>{t('resync')}</button>
+   </div>
   </div>}
-  {p.uids.length>1&&<p className="notice">{t('blended')} · {p.uids.length} {t('channels')}</p>}
+  {p.uids.length>1&&<p className="notice">{t('blended')} · {p.uids.length} {t('channelUnit')}</p>}
   {notice&&<p className="notice" role="status">{notice}<button className="quiet" onClick={()=>setNotice('')}>{t('close')}</button></p>}
-  {!part&&<Empty title={t('empty')} detail={t('emptyDetail')}>{p.canEdit&&<button onClick={()=>p.onRefresh(true)}>{t('refresh')}</button>}</Empty>}
+  {!part&&(p.catalogLoading?<Empty title={t('catalogFetching')} detail={t('refreshStarted')}/>:<Empty title={t('empty')} detail={t('emptyDetail')}>{p.canEdit&&<button className="primary" onClick={()=>p.onRefresh(true)}>{t('refresh')}</button>}</Empty>)}
   {part&&item&&<div className={'stage-grid '+(p.theater&&p.left?'has-left ':'')+(p.right?'has-right':'')}>
    {p.theater&&p.left&&chaptersRail}
    <div className="stage-main">
-    <Player t={t} heading={part.title} subtitle={t(mode==='followClock'?'onAir':mode==='paused'?'paused':'manual')}
+    <Player audioScope="radio" t={t} heading={part.title} subtitle={t(mode==='followClock'?'onAir':mode==='paused'?'paused':'manual')}
      theater={p.theater} onTheater={p.onTheater} controls={controls} video={video} defaultMuted={p.defaultMuted}
      energy={signalRun?.ref===id?signalRun.run.raw_observations.danmaku_bins_15s:undefined}
      source={!songs||songIntervals.length?{key:String(item.serial)+':'+songs,offset:songs?songOffset(item):item.offset,load:async(signal,qn,fresh)=>{
@@ -255,19 +266,35 @@ export function Radio(p:Props){
      }}:undefined}
      progressive={(signal,qn)=>source(signal,qn,0,true)}
      offline={songs&&marks&&!songIntervals.length?t('noSongs'):undefined}
-     onTime={timeChanged} onEnded={advance} onScrub={()=>setClockMode('manualOffset')} onPause={value=>{if(!value)hold.current=false;setClockMode(value?'paused':held.current)}}
+     onTime={timeChanged} onEnded={advance} onScrub={manualSeek} onPause={value=>setClockMode(value?'paused':held.current)}
      startPaused={hold.current} auto={auto} setAuto={value=>{setAuto(value);save('auto-advance',value)}} loop={loop} setLoop={value=>{setLoop(value);save('loop',value)}}/>
-    <div className="stage-actions button-row">
-     <button onClick={()=>void random()}><Shuffle size={17}/>{t('random')}</button>
-     <button onClick={()=>p.setAnnotation(!p.annotationOpen)} aria-expanded={p.annotationOpen}><BookOpen size={17}/>{t('annotations')}</button>
-     <button aria-pressed={p.skip} disabled={!p.canEdit} onClick={()=>p.onSkip(!p.skip)}>{t('silence')}</button>
-     {p.owner&&<><button disabled={!chapters.length&&Boolean(p.capability?.ffmpeg&&p.capability.ffprobe)} onClick={()=>setExportMode('clips')}>{t('clipExport')}</button><button onClick={()=>setExportMode('cover')}>{t('coverExport')}</button></>}
-     <button aria-pressed={songs} onClick={changeSongs}>{t('songs')}</button>
-     {p.theater&&!p.left&&<button onClick={()=>p.setLeft(true)}>{t('chapters')}</button>}
-     {!p.right&&<button onClick={()=>p.setRight(true)}><PanelRight size={17}/>{t('upcoming')}</button>}
+    <div className="stage-actions stage-actions-split">
+     <div className="stage-actions-group button-row">
+      {related.length>1&&pinned&&<label>{t('videoParts')} {related.findIndex(p=>partId(p)===id)+1}/{related.length}{' '}
+       <select aria-label={t('videoParts')} style={{maxWidth:'min(20rem,55vw)'}} value={id} onChange={e=>{
+        const target=related.find(p=>partId(p)===e.target.value)
+        if(target)onPlay(target,0,pinned,'manualOffset')
+       }}>{related.map(p=><option key={partId(p)} value={partId(p)}>{p.page?'P'+p.page+' · ':''}{p.title}</option>)}</select>
+      </label>}
+      <button onClick={()=>void random()}><Shuffle size={17}/>{t('random')}</button>
+      <button aria-pressed={songs} onClick={changeSongs}>{t('songs')}</button>
+      <button aria-pressed={p.skip} disabled={!p.canEdit} onClick={()=>p.onSkip(!p.skip)}>{t('silence')}</button>
+      {p.theater&&!p.left&&<button onClick={()=>p.setLeft(true)}>{t('chapters')}</button>}
+      {!p.right&&<button onClick={()=>p.setRight(true)}><PanelRight size={17}/>{t('upcoming')}</button>}
+     </div>
+     <div className="stage-actions-group button-row">
+      <button onClick={()=>p.setAnnotation(!p.annotationOpen)} aria-expanded={p.annotationOpen}><BookOpen size={17}/>{t('annotations')}</button>
+      {p.owner&&<><button title={!chapters.length?t('noChapters'):undefined} disabled={!chapters.length&&Boolean(p.capability?.ffmpeg&&p.capability.ffprobe)} onClick={()=>setExportDraft({mode:'clips',refMedia:{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid},chapters:[...chapters],time:Math.round((video.current?.currentTime||0)*1000)})}>{t('clipExport')}</button><button onClick={()=>setExportDraft({mode:'cover',refMedia:{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid},chapters:[...chapters],time:Math.round((video.current?.currentTime||0)*1000)})}>{t('coverExport')}</button></>}
+      {p.onAddToPlaylist&&<button type="button" onClick={()=>p.onAddToPlaylist?.(programURL(part))}><ListPlus size={16}/>{t('addToPlaylist')}</button>}
+      <a className="button" href={programURL(part)} target="_blank" rel="noreferrer"><ExternalLink size={16}/>{t('openBili')}</a>
+     </div>
     </div>
-    {!p.theater&&chapters.length>0&&<div className="chip-row">{chapters.map(c=><button key={c.candidate_id} onClick={()=>{if(video.current){setClockMode('manualOffset');video.current.currentTime=c.start_ms/1000}}}>{timestamp(c.start_ms/1000)} · {c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></button>)}</div>}
-    {songs&&marks&&!songIntervals.length&&<button onClick={()=>nextSong(true)} disabled={!Object.keys(songStarts).length}>{t('nextSong')}</button>}
+    {!p.theater&&chapters.length>0&&<div className="chip-row">{chapters.map(c=><button key={c.candidate_id} onClick={()=>{if(video.current){manualSeek();video.current.currentTime=c.start_ms/1000}}}>{timestamp(c.start_ms/1000)} · {c.title||t(c.kind as Key)}<small>{t(c.source==='manual'?'manualSource':c.source==='comment_timestamp'?'commentSource':'autoSource')}</small></button>)}</div>}
+    {songs&&marks&&!songIntervals.length&&<div className="button-row">
+     <button className="primary" onClick={()=>nextSong(true)} disabled={!Object.keys(songStarts).length}>{t('nextSong')}</button>
+     <button type="button" onClick={changeSongs}>{t('songs')} · {t('close')}</button>
+     <button type="button" onClick={()=>p.setAnnotation(true)}><BookOpen size={16}/>{t('annotations')}</button>
+    </div>}
     {p.annotationOpen&&marks&&<Annotations key={annotationPath} path={annotationPath} media={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} set={marks}
      setValue={value=>{setAnnotation({key:annotationPath,value});if(songs)fetchSongs()}} video={video} markRef={p.mark} onRun={run=>setSignalRun({ref:id,run})} t={t} canEdit={p.canEdit} capability={p.capability} owner={p.owner} onToolsInstalled={p.onToolsInstalled}/>}
    </div>
@@ -285,8 +312,8 @@ export function Radio(p:Props){
      {p.canEdit&&<button className="quiet" onClick={()=>setOverride({part:c,label:c.category})}>{t('categoryOverride')}</button>}</td><td className="time-code">{timestamp(c.duration_sec)}</td><td><button onClick={()=>revision&&onPlay(c,0,revision,'manualOffset')}>{t('play')}</button></td></tr>)}</tbody></table></div>
    {catalog.length>20&&<div className="button-row"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>{t('previous')}</button><span>{page} / {Math.ceil(catalog.length/20)}</span><button disabled={page*20>=catalog.length} onClick={()=>setPage(n=>n+1)}>{t('next')}</button></div>}
   </section>:null}
-  {exportMode&&part&&<Exports t={t} roots={p.roots} capability={p.capability} onToolsInstalled={p.onToolsInstalled} refMedia={{kind:'bilibili',uid:part.uid,bvid:part.bvid,cid:part.cid}} chapters={chapters}
-   time={Math.round((video.current?.currentTime||0)*1000)} initial={exportMode} onClose={()=>setExportMode(undefined)}/>}
+  {exportDraft&&<Exports t={t} onRootsChanged={p.onSettings} roots={p.roots} capability={p.capability} onToolsInstalled={p.onToolsInstalled} refMedia={exportDraft.refMedia} chapters={exportDraft.chapters}
+   time={exportDraft.time} initial={exportDraft.mode} onClose={()=>setExportDraft(undefined)}/>}
   {override&&<Modal title={t('categoryOverride')} t={t} onClose={()=>setOverride(undefined)}>
    <p>{override.part.title}</p>
    <form className="fields" onSubmit={e=>{

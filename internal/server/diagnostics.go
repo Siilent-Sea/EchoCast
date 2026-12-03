@@ -71,11 +71,14 @@ var diagnosticSecrets = regexp.MustCompile(`(?i)(sessdata|bili_jct|buvid[34]|b_n
 var diagnosticURL = regexp.MustCompile(`(?i)(https?://[^\s<>?#"']+)[?#][^\s<>"']+`)
 var diagnosticHome = regexp.MustCompile(`(?i)(/users/|/home/|[a-z]:\\users\\)[^\r\n"']+`)
 
-func redactNote(note, token string) string {
+func redactNote(note string, secrets ...string) string {
 	note = diagnosticSecrets.ReplaceAllString(note, "[redacted credential]")
-	if token != "" {
-		note = strings.ReplaceAll(note, url.QueryEscape(token), "[redacted]")
-		note = strings.ReplaceAll(note, token, "[redacted]")
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		note = strings.ReplaceAll(note, url.QueryEscape(secret), "[redacted]")
+		note = strings.ReplaceAll(note, secret, "[redacted]")
 	}
 	note = diagnosticURL.ReplaceAllString(note, "${1}?[redacted]")
 	return diagnosticHome.ReplaceAllString(note, "[redacted path]")
@@ -162,7 +165,8 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		ActiveChildren: s.ff.Active(), QueueDrops: s.dm.Drops.Load() + s.events.drops.Load(), MainCooldown: int(main.Seconds()), LiveCooldown: int(live.Seconds()),
 		Streams: s.streams.Load(), AccountGen: s.Bili.Generation(), Log: s.diagnosticTail()}
 	payload := diagnosticPayload{Record: record}
-	payload.Attachments.Feedback = redactNote(p.Feedback, s.Bili.Cred.Read().RefreshToken)
+	cred := s.Bili.Cred.Read()
+	payload.Attachments.Feedback = redactNote(p.Feedback, cred.RefreshToken, cred.Session, cred.CSRF, s.cfg.DataDir)
 	payload.Attachments.Screenshots = images
 	id := ""
 	if owner(r) {
@@ -281,15 +285,22 @@ func releaseNotes(current string, history []release, signed *updater.Manifest) [
 }
 
 func (s *Server) updates(w http.ResponseWriter, r *http.Request) {
-	verify, cancelCheck := context.WithTimeout(r.Context(), 5*time.Second)
-	_, signed, err := s.updater.Check(verify)
-	cancelCheck()
+	_, signed, source, err := s.updater.Check(r.Context(), updater.Transfer{
+		Mirror: s.settings.Read().UpdateMirror, Current: buildinfo.Version,
+	})
 
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	budget := 6 * time.Second
+	if err == nil {
+		budget = 1500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 	client := &http.Client{Transport: media.NewTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	if err == nil {
+		if !owner(r) {
+			source = ""
+		}
 		_, assetErr := signed.Asset(runtime.GOOS, runtime.GOARCH)
 		available := signed.Newer(buildinfo.Version)
 		releases := []release{}
@@ -297,7 +308,7 @@ func (s *Server) updates(w http.ResponseWriter, r *http.Request) {
 			releases = releaseNotes(buildinfo.Version, readReleaseHistory(ctx, client, buildinfo.Version), &signed)
 		}
 		write(w, 200, map[string]any{"available": available, "releases": releases, "verified_install": available && assetErr == nil && owner(r) && s.cfg.ApplyUpdate != nil,
-			"download_url": releasePage})
+			"download_url": releasePage, "source": source})
 		return
 	}
 

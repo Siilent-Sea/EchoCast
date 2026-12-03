@@ -27,6 +27,14 @@ type Profile struct {
 	lock *os.File
 }
 
+// CreatePortableDir creates a private default portable directory when absent.
+func CreatePortableDir(dir string) error {
+	if err := createPrivateDir(dir); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
+}
+
 func OpenProfile(dir string) (*Profile, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err

@@ -1,14 +1,16 @@
-import {StrictMode,useEffect,useRef,useState} from 'react'
+import {StrictMode,useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createPortal} from 'react-dom'
-import {Activity, ChevronDown, CircleHelp, Ellipsis, Globe2, Moon, ScanLine, Sun} from 'lucide-react'
+import {Activity, ChevronDown, Ellipsis, Globe2, Keyboard, Moon, Plus, ScanLine, Sun} from 'lucide-react'
 import {api,APIError,query,status as loadStatus} from './api'
 import {translator,type Locale,type T} from './i18n'
 import {useEvents} from './events'
+import {formatKeyCode} from './roomInput'
 import {Guide} from './Guide'
+import {UpdateDialog} from './UpdateDialog'
 import {WorkspaceNav} from './WorkspaceNav'
 import {Playlist} from './Playlist'
-import {Wall,type Tile} from './Wall'
+import {Wall,restoreWall,saveWall,type RoomCard,type Tile} from './Wall'
 import {Dashboard} from './Dashboard'
 import {Recorder} from './Recorder'
 import {Social,StatusDrawer} from './Social'
@@ -19,50 +21,66 @@ import {Radio,type RadioEdit,type RadioResume} from './Radio'
 import {About,Diagnostics,LocalBrowser,Settings,shortcutActions,views} from './Settings'
 import {Avatar,Empty,Mark,Modal,errorText,save,stored} from './ui'
 import type {Controls} from './Player'
-import type {Capabilities,Channel,ChatEvent,Revision,Room,Settings as Config,Status,Update,View} from './types'
+import type {Capabilities,Channel,ChatEvent,Profile,Revision,Room,Settings as Config,Status,Update,View} from './types'
 import './style.css'
 
 declare const __ECHOCAST_BUILD_TIME__:string
 type Screen=View|'onboarding'
-type Overlay='add'|'qr'|'local'|'diagnostics'|'update'|'shortcutHelp'|null
+type Overlay='add'|'import'|'qr'|'qrImport'|'local'|'diagnostics'|'update'|'shortcutHelp'|null
 const hashView=()=>views.find(v=>'#'+v===location.hash)
+const independentViews=['playlist','wall','dashboard','recorder','insights','settings','about'] as const
+const availableWithoutChannel=(view:View)=>independentViews.some(item=>item===view)
 const pairAtLoad=new URLSearchParams(location.hash.slice(1)).get('pair')||''
 if(pairAtLoad)history.replaceState(null,'',location.pathname+location.search)
 
-function Switcher({channels,active,mode,liveByUID,t,onPick,onBrowse,open,setOpen}:{
+function Switcher({channels,active,mode,liveByUID,t,onPick,onBrowse,onAdd,canAdd,open,setOpen}:{
  channels:Channel[];active:string[];mode:Config['switcher'];liveByUID:Record<string,boolean>;t:T;onPick:(uid:string,isolate:boolean)=>void;
- onBrowse:()=>void;open:boolean;setOpen:(value:boolean)=>void
+ onBrowse:()=>void;onAdd?:()=>void;canAdd?:boolean;open:boolean;setOpen:(value:boolean)=>void
 }){
  const anchor=useRef<HTMLButtonElement>(null)
  const panel=useRef<HTMLDivElement>(null)
- const timer=useRef(0)
  const [pos,setPos]=useState({x:0,y:0})
- const display=()=>{clearTimeout(timer.current);const r=anchor.current?.getBoundingClientRect();if(r)setPos({x:r.left,y:r.bottom});setOpen(true)}
- const delayed=()=>{timer.current=window.setTimeout(()=>setOpen(false),200)}
+ const [blend,setBlend]=useState(active.length>1)
+ useEffect(()=>{if(active.length>1)setBlend(true)},[active.length])
+ const display=()=>{const r=anchor.current?.getBoundingClientRect();if(r)setPos({x:r.left,y:r.bottom});setOpen(true)}
  useEffect(()=>{
   if(!open)return
+  const raf=requestAnimationFrame(()=>panel.current?.querySelector<HTMLElement>('button')?.focus())
   const click=(e:PointerEvent)=>{if(!panel.current?.contains(e.target as Node)&&!anchor.current?.contains(e.target as Node))setOpen(false)}
   const update=()=>{const r=anchor.current?.getBoundingClientRect();if(r)setPos({x:r.left,y:r.bottom})}
   window.addEventListener('pointerdown',click);window.addEventListener('resize',update)
-  return()=>{window.removeEventListener('pointerdown',click);window.removeEventListener('resize',update)}
+  return()=>{cancelAnimationFrame(raf);window.removeEventListener('pointerdown',click);window.removeEventListener('resize',update)}
  },[open])
- useEffect(()=>()=>clearTimeout(timer.current),[])
  const current=channels.find(c=>c.uid===active[0])
  return <div className="switcher">
-  <button ref={anchor} className="switcher-trigger" aria-label={t('switcher')} aria-expanded={open}
-    onPointerEnter={e=>{if(mode==='dots'&&e.pointerType==='mouse')display()}} onPointerLeave={e=>{if(mode==='dots'&&e.pointerType==='mouse')delayed()}}
-    onClick={()=>{if(open){clearTimeout(timer.current);setOpen(false)}else display()}}>
+  <button type="button" ref={anchor} className="switcher-trigger" aria-label={t('switcher')} aria-expanded={open}
+    onClick={()=>{if(open)setOpen(false);else display()}}>
    {mode==='dots'?<span className="dot-strip">{channels.slice(0,8).map(c=><i key={c.uid} className={'channel-dot '+(active.includes(c.uid)?'active':'')} style={{backgroundColor:c.accent}}/>)}</span>:current&&<Avatar name={current.alias} url={current.face} size={22}/>}
-   <span className="switcher-label">{current?.alias||t('onboarding')}</span><ChevronDown size={15}/>
+   <span className="switcher-label">{current?.alias||t('onboarding')}</span>
+   {current&&liveByUID[current.uid]&&<span className="live-dot" aria-label={t('liveNow')}/>}
+   {active.length>1&&<span className="tag">+{active.length-1}</span>}
+   <ChevronDown size={15} aria-hidden="true"/>
   </button>
   {open&&createPortal(<div ref={panel} className={'switcher-panel '+mode} style={{left:Math.max(8,Math.min(pos.x,innerWidth-(mode==='grid'?384:285))),top:pos.y+6}}
-    onPointerEnter={()=>clearTimeout(timer.current)} onPointerLeave={e=>{if(mode==='dots'&&e.pointerType==='mouse')delayed()}}>
-   {channels.map(c=><button key={c.uid} className={'channel-card '+(active.includes(c.uid)?'selected':'')}
-    onClick={()=>onPick(c.uid,false)} onContextMenu={e=>{e.preventDefault();onPick(c.uid,true);setOpen(false)}} aria-pressed={active.includes(c.uid)}>
+    onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setOpen(false);anchor.current?.focus()}}}>
+   {channels.length>1&&<div className="switcher-head" style={{gridColumn:'1/-1',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'.35rem'}}>
+    <button type="button" className="compact" aria-pressed={blend} onClick={()=>{
+     if(blend&&active.length>1)onPick(active[0],true)
+     setBlend(v=>!v)
+    }}>{t('blendMode')}{active.length>1?' · '+active.length:''}</button>
+   </div>}
+   {channels.map(c=><button type="button" key={c.uid} className={'channel-card '+(active.includes(c.uid)?'selected':'')}
+    onClick={()=>{
+     if(blend){onPick(c.uid,false)}
+     else{onPick(c.uid,true);setOpen(false);anchor.current?.focus()}
+    }} onContextMenu={e=>{e.preventDefault();onPick(c.uid,true);setBlend(false);setOpen(false);anchor.current?.focus()}} aria-pressed={active.includes(c.uid)}>
     {mode==='dots'?<i className="channel-dot" style={{backgroundColor:c.accent}}/>:<Avatar name={c.alias} url={c.face} size={30}/>}
-    <strong>{c.alias}</strong>{liveByUID[c.uid]&&<span className="live-dot" aria-label="LIVE"/>}
+    <strong>{c.alias}</strong>{liveByUID[c.uid]&&<span className="live-dot" aria-label={t('liveNow')}/>}
    </button>)}
-   <button className="switcher-browse" onClick={()=>{setOpen(false);onBrowse()}}>{t('onboarding')}</button>
+   <div className="switcher-actions">
+    {canAdd&&onAdd&&<button type="button" className="primary" onClick={()=>{setOpen(false);onAdd()}}><Plus size={15}/>{t('add')}</button>}
+    <button type="button" className="switcher-browse" onClick={()=>{setOpen(false);onBrowse()}}>{t('onboarding')}</button>
+   </div>
   </div>,document.getElementById('portal')!)}
  </div>
 }
@@ -70,7 +88,7 @@ function Switcher({channels,active,mode,liveByUID,t,onPick,onBrowse,open,setOpen
 function App(){
  const [locale,setLocale]=useState<Locale>(()=>document.documentElement.lang==='zh-Hant'?'zh-Hant':'zh-Hans')
  const [theme,setTheme]=useState<'light'|'dark'>(()=>document.documentElement.dataset.theme==='light'?'light':'dark')
- const t=translator(locale)
+ const t=useMemo(()=>translator(locale),[locale])
  const [auth,setAuth]=useState<Status>()
  const [pairRequired,setPairRequired]=useState(false)
  const [token,setToken]=useState(pairAtLoad)
@@ -82,9 +100,11 @@ function App(){
  const [ready,setReady]=useState(false)
  const [uids,setUIDs]=useState<string[]>(()=>{try{return JSON.parse(sessionStorage.getItem('echo-uids')||'[]')}catch{return []}})
  const [latest,setLatest]=useState<{uids:string;value:Revision}>()
- const [pinned,setPinned]=useState<Revision>()
+ const [pinned,setPinned]=useState<{uids:string;value:Revision}>()
  const [jump,setJump]=useState<RadioEdit>()
  const [overlay,setOverlay]=useState<Overlay>(null)
+ const overlayRef=useRef<Overlay>(null)
+ overlayRef.current=overlay
  const [switchOpen,setSwitchOpen]=useState(false)
  const [more,setMore]=useState(false)
  const [stopped,setStopped]=useState(false)
@@ -99,16 +119,17 @@ function App(){
  const [cooldown,setCooldown]=useState(0)
  const [update,setUpdate]=useState<Update>()
  const [updateError,setUpdateError]=useState('')
- const [installing,setInstalling]=useState(false)
- const [restart,setRestart]=useState(false)
  const [liveRooms,setLiveRooms]=useState<Record<string,Room>>({})
  const [liveByUID,setLiveByUID]=useState<Record<string,boolean>>({})
- const [liveError,setLiveError]=useState(false)
+ const [liveError,setLiveError]=useState('')
+ const [liveTick,setLiveTick]=useState(0)
  const [chat,setChat]=useState<ChatEntry[]>([])
  const [wall,setWall]=useState<Tile[]>([])
  const [wallFocus,setWallFocus]=useState('')
  const [roomFeed,setRoomFeed]=useState<Record<string,ChatEntry[]>>({})
  const [chosenRoom,setChosenRoom]=useState('')
+ const [pendingRecorderRoom,setPendingRecorderRoom]=useState('')
+ const [pendingPlaylistURL,setPendingPlaylistURL]=useState('')
  const [recorderChange,setRecorderChange]=useState(0)
  const [catalogPending,setCatalogPending]=useState<string[]>([])
  const [drawer,setDrawer]=useState(false)
@@ -120,6 +141,7 @@ function App(){
  const shortcutTrigger=useRef<HTMLButtonElement>(null)
  const reloadSequence=useRef(0)
  const updateChecked=useRef(false)
+ const updateRequest=useRef(0)
  const header=useRef<HTMLElement>(null)
  const controls=useRef<Controls|null>(null)
  const mark=useRef<(()=>void)|null>(null)
@@ -131,13 +153,17 @@ function App(){
  const applyAuth=(s:Status)=>{
   if(authGeneration.current!==s.account_gen){
    authGeneration.current=s.account_gen
+   setWall(restoreWall(s.account_gen));setWallFocus('');setChosenRoom('');setPendingRecorderRoom('');setPendingPlaylistURL('')
    setChat([]);setRoomFeed({});radioResume.current.clear()
   }
   setAuth(s);setPairRequired(false);setCooldown(Math.max(s.main_cooldown_sec,s.live_cooldown_sec))
  }
- const refreshStatus=async()=>{
+ useEffect(()=>{
+  if(auth)saveWall(auth.account_gen,wall)
+ },[auth?.account_gen,wall])
+ const refreshStatus=async(silent=false)=>{
   const request=++statusSequence.current
-  setChecking(true)
+  if(!silent)setChecking(true)
   try{
    const s=await loadStatus()
    if(request!==statusSequence.current)return
@@ -145,7 +171,7 @@ function App(){
   }catch(e){
    if(request!==statusSequence.current)return
    if(e instanceof APIError&&e.status===401){setPairRequired(true);setAuth(undefined)}else report(e)
-  }finally{if(request===statusSequence.current)setChecking(false)}
+  }finally{if(request===statusSequence.current&&!silent)setChecking(false)}
  }
  const reload=async(refreshTools=false)=>{
   if(!capabilitiesRequest.current||refreshTools){
@@ -157,17 +183,17 @@ function App(){
   setSettings(cfg);setChannels(list);setCapability(cap)
   setUIDs(current=>{
    const selected=current.filter(uid=>list.some(c=>c.uid===uid))
-   return selected.length?selected:list.length?[cfg.default_channel||list[0].uid]:[]
+   return selected.length?selected:list.length?[list.find(c=>c.uid===cfg.default_channel)?.uid||list[0].uid]:[]
   })
   if(!list.length){
-   setScreen(v=>['radio','live','epg','dashboard','social'].includes(v)?'onboarding':v)
+   setScreen(v=>['radio','live','epg','social'].includes(v)?'onboarding':v)
    setPinned(undefined)
   }
  }
  useEffect(()=>{void refreshStatus()},[])
  useEffect(()=>{
   if(!auth)return
-  const timer=setInterval(()=>void refreshStatus(),30_000)
+  const timer=setInterval(()=>void refreshStatus(true),30_000)
   const countdown=setInterval(()=>setCooldown(v=>Math.max(0,v-1)),1000)
   return()=>{clearInterval(timer);clearInterval(countdown)}
  },[!!auth])
@@ -176,11 +202,13 @@ function App(){
   void reload().then(()=>setReady(true)).catch(report)
  },[auth?.account_gen])
  useEffect(()=>{
-  if(!ready||!settings||!channels.length||!welcome)return
+  if(!ready||!settings||!welcome)return
   const hash=hashView()
-  const visited=sessionStorage.getItem('echo-visited')==='1'
-  if(hash||visited){
-   setWelcome(false);setScreen(hash||settings.startup_view)
+  const manualWelcome=sessionStorage.getItem('echo-welcome')==='1'
+  const next=hash||(!manualWelcome&&channels.length>0?settings.startup_view:undefined)
+  if(next&&(channels.length||availableWithoutChannel(next))){
+   setWelcome(false);setScreen(next)
+   if(!hash)history.replaceState(null,'',location.pathname+location.search+'#'+next)
   }
  },[ready,channels.length,settings?.startup_view,welcome])
  useEffect(()=>{
@@ -190,15 +218,20 @@ function App(){
   return()=>observer.disconnect()
  },[ready,pairRequired])
  useEffect(()=>{
-  const jumpHash=()=>{const next=hashView();if(next){setScreen(next);setWelcome(false);setTheater(false);setAnnotation(false)}}
+  const jumpHash=()=>{const next=hashView();if(next){
+   setScreen(channels.length||availableWithoutChannel(next)?next:'onboarding')
+   setWelcome(false);setTheater(false);setAnnotation(false)
+  }}
   window.addEventListener('hashchange',jumpHash)
   return()=>window.removeEventListener('hashchange',jumpHash)
- },[])
+ },[channels.length])
  const channel=channels.find(c=>c.uid===uids[0])||channels[0]
  useEffect(()=>{
   document.documentElement.dataset.theme=theme
   localStorage.setItem('echocast-theme',theme)
-  document.documentElement.style.setProperty('--accent',channel?(theme==='dark'?channel.dark_accent:channel.light_accent):(theme==='dark'?'#53ddc2':'#126c5e'))
+  const accent=channel?(theme==='dark'?channel.dark_accent:channel.light_accent):(theme==='dark'?'#53ddc2':'#0f766e')
+  document.documentElement.style.setProperty('--channel-accent',accent)
+  document.documentElement.style.setProperty('--accent',accent)
  },[theme,channel?.uid,channel?.dark_accent,channel?.light_accent])
  useEffect(()=>{document.documentElement.lang=locale;localStorage.setItem('echocast-locale',locale)},[locale])
  useEffect(()=>{document.title=screen==='onboarding'?'EchoCast · '+t('brand'):(channel?.alias||'EchoCast')+' - '+t(screen)},[locale,channel?.alias,screen])
@@ -206,6 +239,9 @@ function App(){
  useEffect(()=>{
   sessionStorage.setItem('echo-uids',JSON.stringify(uids))
  },[signature])
+ useEffect(()=>{
+  setPinned(undefined)
+ },[signature,settings?.revision,auth?.account_gen])
  useEffect(()=>{
   if(!ready||!signature)return
   const controller=new AbortController()
@@ -218,26 +254,34 @@ function App(){
  },[ready,signature,revisionTick,settings?.revision,auth?.account_gen])
  const roomId=channel?.room_id
  const liveView=screen==='live'&&roomId&&roomId!=='0'
+ useEffect(()=>{setChat([])},[liveView,roomId,auth?.account_gen])
  useEffect(()=>{
-  setChat([]);setLiveError(false)
+  setLiveError('')
   if(!auth||!liveView||!roomId)return
   const ctl=new AbortController()
   let timer=0
   const load=async()=>{
    try{
     const room=await api<Room>('/live/status'+query({room_id:roomId}),'GET',undefined,ctl.signal)
-    if(!ctl.signal.aborted){setLiveRooms(previous=>({...previous,[roomId]:room}));setLiveError(false)}
-   }catch(e){if(!ctl.signal.aborted)setLiveError(true)}
+    if(!ctl.signal.aborted){setLiveRooms(previous=>({...previous,[roomId]:room}));setLiveError('')}
+   }catch(e){
+    if(!ctl.signal.aborted){
+     setLiveError(errorText(e,t))
+     if(e instanceof APIError&&e.code==='cooldown')void refreshStatus(true)
+    }
+   }
    if(!ctl.signal.aborted)timer=window.setTimeout(load,25_000)
   }
   void load()
   return()=>{ctl.abort();clearTimeout(timer)}
- },[liveView,roomId,auth?.account_gen])
+ },[liveView,roomId,auth?.account_gen,liveTick])
  const channelSignature=channels.map(c=>c.uid).join(',')
  useEffect(()=>{
   if(!auth||!channelSignature)return
   const ctl=new AbortController()
-  const load=()=>void api<Record<string,boolean>>('/live/status','GET',undefined,ctl.signal).then(v=>{if(!ctl.signal.aborted)setLiveByUID(v)}).catch(()=>{})
+  const load=()=>void api<Record<string,boolean>>('/live/status','GET',undefined,ctl.signal)
+   .then(v=>{if(!ctl.signal.aborted)setLiveByUID(v)})
+   .catch(e=>{if(!ctl.signal.aborted&&e instanceof APIError&&e.code==='cooldown')void refreshStatus(true)})
   load()
   const timer=setInterval(load,45_000)
   return()=>{ctl.abort();clearInterval(timer)}
@@ -322,60 +366,85 @@ function App(){
  const navigate=(view:View)=>{
   setScreen(view);setWelcome(false);setTheater(false);setAnnotation(false);setMore(false)
   history.replaceState(null,'','#'+view)
-  sessionStorage.setItem('echo-visited','1')
+  sessionStorage.removeItem('echo-welcome')
   if(channel&&!stored('last-uid',''))save('last-uid',channel.uid)
  }
  const pick=(uid:string,isolate=false)=>{
   const next=isolate?[uid]:uids.includes(uid)?uids.length>1?uids.filter(v=>v!==uid):uids:[...uids,uid]
   if(next[0])save('last-uid',next[0])
+  setChosenRoom('')
   if(next.join(',')!==signature){setPinned(undefined);setUIDs(next)}
  }
- const goWelcome=()=>{history.replaceState(null,'',location.pathname+location.search);sessionStorage.removeItem('echo-visited');setScreen('onboarding');setWelcome(true);setTheater(false);setAnnotation(false)}
+ const goWelcome=()=>{history.replaceState(null,'',location.pathname+location.search);sessionStorage.setItem('echo-welcome','1');setScreen('onboarding');setWelcome(true);setTheater(false);setAnnotation(false)}
  const edit=async(patch:Partial<Config>)=>{
   if(!settings)return
   await api('/settings','PATCH',{...patch,expected_revision:settings.revision})
   await reload(Boolean(patch.ffmpeg_path!==undefined||patch.ffprobe_path!==undefined||patch.tray_enabled!==undefined))
  }
+ const saveRoomAsChannel=async(room:RoomCard)=>{
+  const probeValue=room.uid||'https://live.bilibili.com/'+room.room_id
+  const probed=await api<{options:Profile[]}>('/channels/probe','POST',{value:probeValue})
+  const picked=probed.options.find(p=>p.room_id===room.room_id||p.uid===room.uid)||probed.options[0]
+  if(!picked)throw new APIError(404,'not_found')
+  const latestCfg=await api<Config>('/settings')
+  await api('/channels','POST',{uid:picked.uid,alias:picked.alias||picked.name,accent:picked.accent,source:picked.source,expected_revision:latestCfg.revision})
+  await reload()
+ }
+ const openDashboardRoom=(id:string)=>{setChosenRoom(id);navigate('dashboard')}
+ const openRecorderRoom=(id:string)=>{setPendingRecorderRoom(/^https?:\/\//i.test(id)?id:'https://live.bilibili.com/'+id);navigate('recorder')}
+ const openLiveUID=(uid:string)=>{pick(uid,true);navigate('live')}
+ const addRoomToWall=(room:RoomCard)=>{
+  setWall(prev=>{
+   if(prev.some(v=>v.room.room_id===room.room_id))return prev.map(v=>v.room.room_id===room.room_id?{...v,hidden:false}:v)
+   if(prev.length>=9)return prev
+   const i=prev.length
+   return [...prev,{room,hidden:false,danmaku:true,x:(i%3)*33.333,y:Math.floor(i/3)*33.333,w:33.333,h:33.333}]
+  })
+  navigate('wall')
+ }
+ const openRoomIdInWall=(roomId:string)=>{
+  const existing=channels.find(c=>c.room_id===roomId)
+  addRoomToWall({
+   room_id:roomId,
+   uid:existing?.uid||'',
+   name:existing?.alias||roomId,
+   title:liveRooms[roomId]?.title||'',
+   avatar:existing?.face||'',
+   live:Boolean(existing&&liveByUID[existing.uid])||liveRooms[roomId]?.live_status===1,
+  })
+ }
+ const addToPlaylist=(url:string)=>{setPendingPlaylistURL(url);navigate('playlist')}
  const refreshTools=()=>{
   if(refreshingTools.current)return
   refreshingTools.current=true
   void reload(true).catch(report).finally(()=>{refreshingTools.current=false})
  }
  const checkUpdate=async(automatic=false)=>{
-  setUpdate(undefined);setUpdateError('')
-  if(!automatic)setOverlay('update')
-  try{const result=await api<Update>('/updates/check');setUpdate(result);if(automatic&&result.available)setOverlay('update')}
-  catch(e){if(!automatic)setUpdateError(errorText(e,t))}
+  const request=++updateRequest.current
+  if(!automatic){setUpdate(undefined);setUpdateError('');setOverlay('update')}
+  try{
+   const result=await api<Update>('/updates/check')
+   if(request!==updateRequest.current)return
+   setUpdate(result)
+   if(automatic&&result.available&&overlayRef.current===null)setOverlay('update')
+  }catch(e){
+   if(request!==updateRequest.current)return
+   if(!automatic)setUpdateError(errorText(e,t))
+  }
  }
  useEffect(()=>{
   if(!settings?.auto_update||updateChecked.current||Date.now()<stored('update-snooze',0)||stored('update-muted',false))return
   updateChecked.current=true
   void checkUpdate(true)
  },[settings?.auto_update])
- const install=async()=>{
-  const version=update?.releases[0]?.version
-  if(!version||installing)return
-  setInstalling(true);setUpdateError('')
-  try{
-   await api('/updates/install','POST',{version})
-   setRestart(true)
-   const deadline=Date.now()+25_000
-   while(Date.now()<deadline){
-    await new Promise(resolve=>setTimeout(resolve,600))
-    try{
-     const health=await api<{version:string}>('/health')
-     if(health.version===version||health.version==='v'+version){location.reload();return}
-    }catch{}
-   }
-   setRestart(false);setUpdateError(t('error'))
-  }catch(e){setUpdateError(e instanceof APIError&&e.code==='update_recording_active'?t('updateRecording'):errorText(e,t))}
-  finally{setInstalling(false)}
- }
  const toggleTheater=()=>setTheater(v=>!v)
  useEffect(()=>{
   const shortcuts=(e:KeyboardEvent)=>{
-   if(e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||document.querySelector('dialog[open]'))return
-   if(e.target instanceof HTMLElement&&e.target.closest('input,textarea,select,[role="slider"],[contenteditable]:not([contenteditable="false"])'))return
+   if(e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||e.code==='Tab'||document.querySelector('dialog[open]'))return
+   if(e.target instanceof HTMLElement){
+    if(e.target.closest('input,textarea,select,[role="slider"],[contenteditable]:not([contenteditable="false"])'))return
+    if((e.code==='Space'||e.code==='Enter')&&e.target.closest('button,a[href],summary,[role="button"]'))return
+   }
    if(e.code==='Slash'&&e.shiftKey){
     e.preventDefault()
     shortcutTrigger.current?.focus()
@@ -400,7 +469,7 @@ function App(){
    case 'volumeDown':controls.current?.volume(-.1);break
    case 'seekBack':case 'seekForward':
     if(screen==='live')setBanner(t('liveSeek'))
-    else controls.current?.seek(action==='seekBack'?-.1:.1)
+    else controls.current?.seekSeconds(action==='seekBack'?-10:10)
     break
    case 'theater':if(screen==='radio'||screen==='live')toggleTheater();break
    case 'fullscreen':controls.current?.fullscreen();break
@@ -413,6 +482,13 @@ function App(){
  })
  const appearance=<><button className="icon" aria-label={t('theme')} title={t('theme')} onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button>
   <button className="icon language" aria-label={t('language')} title={t('language')} onClick={()=>setLocale(locale==='zh-Hans'?'zh-Hant':'zh-Hans')}><Globe2 size={17}/>{locale==='zh-Hans'?'繁':'简'}</button></>
+ const settingsAppearance=<><div className="segmented" role="group" aria-label={t('theme')}>
+  <button type="button" className={theme==='dark'?'selected':''} onClick={()=>setTheme('dark')}>{t('dark')}</button>
+  <button type="button" className={theme==='light'?'selected':''} onClick={()=>setTheme('light')}>{t('light')}</button>
+ </div><div className="segmented" role="group" aria-label={t('language')}>
+  <button type="button" className={locale==='zh-Hans'?'selected':''} onClick={()=>setLocale('zh-Hans')}>简体中文</button>
+  <button type="button" className={locale==='zh-Hant'?'selected':''} onClick={()=>setLocale('zh-Hant')}>繁體中文</button>
+ </div></>
  const pair=()=>{
   setBanner('')
   void api('/auth/lan-unlock','POST',{token}).then(()=>{setToken('');void refreshStatus()}).catch(report)
@@ -429,28 +505,32 @@ function App(){
   }catch(e){report(e)}finally{setStopPending(false)}
  }
  const revision=latest?.uids===signature?latest.value:undefined
- const epgRevision=pinned||revision
+ const pinnedRevision=pinned?.uids===signature?pinned.value:undefined
+ const epgRevision=pinnedRevision||revision
  const stale=Boolean(capability&&capability.build_time!==__ECHOCAST_BUILD_TIME__)
- const active=Boolean(channel)&&screen!=='onboarding'
- const tabs=active?views:['playlist','wall','recorder','insights','settings','about'] as const
+ const tabs=channels.length>0?views:independentViews
  return <>
   <header className="topbar" ref={header}>
    <button className="brand" aria-label="EchoCast" onClick={goWelcome}><Mark/><span><strong>EchoCast</strong><small>{t('brand')}</small></span></button>
-   {ready&&channels.length>0&&settings&&<Switcher channels={channels} active={uids} liveByUID={liveByUID} mode={settings.switcher} t={t} onPick={pick}
-    onBrowse={goWelcome} open={switchOpen} setOpen={setSwitchOpen}/>}
+   {ready&&channels.length>0&&settings&&<Switcher channels={channels} active={uids} liveByUID={liveByUID} mode={settings.switcher} t={t}
+    onPick={(uid,isolate)=>{pick(uid,isolate);if(screen==='onboarding')navigate(hashView()||settings.startup_view)}}
+    onBrowse={goWelcome} onAdd={()=>setOverlay('add')} canAdd={Boolean(auth?.can_control)} open={switchOpen} setOpen={setSwitchOpen}/>}
+   {auth&&ready&&channel&&screen!=='onboarding'&&!theater&&<button type="button" className="floating-status topbar-status-btn" aria-label={t('channelStatus')} title={channel.alias+' · '+t('channelStatus')} onClick={()=>setDrawer(true)}>
+    {liveByUID[channel.uid]?<span className="live-dot" aria-hidden="true"/>:<Activity size={17} aria-hidden="true"/>}<span>{t('channelStatus')}</span>
+   </button>}
    {auth&&ready&&<WorkspaceNav views={tabs} screen={screen} navigate={navigate} t={t}/>}
    <div className="flex-spacer"/>
    <div className="utilities">
-    {auth&&<span className={'status-pill '+(cooldown?'warn':'')}><i/>{cooldown?t('cooldown')+' '+cooldown+'s':checking?t('check'):t('normal')}</span>}
+    {auth&&(cooldown>0||checking)&&<span className={'status-pill '+(cooldown?'warn':'')}><i/>{cooldown?t('cooldown')+' '+cooldown+'s':t('check')}</span>}
     <div className="utility-wide">{appearance}</div>
-    {auth&&<button ref={shortcutTrigger} className="icon shortcut-trigger" title={t('shortcuts')} aria-label={t('shortcuts')} onClick={()=>setOverlay('shortcutHelp')}><CircleHelp size={18}/></button>}
+    {auth&&<button ref={shortcutTrigger} className="icon shortcut-trigger" title={t('shortcuts')} aria-label={t('shortcuts')} onClick={()=>setOverlay('shortcutHelp')}><Keyboard size={18}/></button>}
     {auth?.owner&&<button className="icon" title={auth.name||t('qr')} aria-label={auth.name||t('qr')} onClick={()=>setOverlay('qr')}>{auth.logged_in?<Avatar name={auth.name||'B'} url={auth.face} size={25}/>:<ScanLine size={20}/>}</button>}
     <button className="icon mobile-more" aria-label={t('settings')} aria-expanded={more} onClick={()=>setMore(v=>!v)}><Ellipsis size={20}/></button>
     {more&&<div className="utility-menu">{appearance}</div>}
    </div>
   </header>
   {stopped?<Empty title={t('stopped')}/>:pairRequired?<main className="pairing surface">
-   <Mark/><h1>{t('pairing')}</h1><form className="fields" onSubmit={e=>{e.preventDefault();pair()}}>
+   <Mark/><h1>{t('pairing')}</h1><p className="subtle">{t('pairHint')}</p><form className="fields" onSubmit={e=>{e.preventDefault();pair()}}>
     <label>{t('pairToken')}<input autoFocus required type="password" value={token} onChange={e=>setToken(e.target.value)}/></label><button className="primary">{t('pair')}</button>
    </form>{banner&&<p role="alert">{banner}</p>}
   </main>:auth&&ready&&settings?<>
@@ -458,32 +538,37 @@ function App(){
    {!auth.can_control&&<p className="global-note">{t('readOnly')}</p>}
    {catalogPending.some(uid=>uids.includes(uid))&&<p role="status" className="global-note catalog-progress">{t('refreshStarted')}</p>}
    {banner&&<div className="global-note" role="status">{banner}<button className="quiet" onClick={()=>setBanner('')}>{t('close')}</button></div>}
-   {screen==='onboarding'&&<Welcome channels={channels} last={stored('last-uid','')} t={t}
-    onChoose={c=>{pick(c.uid,true);navigate(hashView()||settings.startup_view)}} onAdd={()=>setOverlay('add')} onQR={()=>setOverlay('qr')} canAdd={auth.can_control} owner={auth.owner}/>}
+   {screen==='onboarding'&&<Welcome channels={channels} last={stored('last-uid','')} t={t} liveByUID={liveByUID} onBrowseWall={()=>navigate('wall')}
+    onChoose={c=>{pick(c.uid,true);navigate(hashView()||settings.startup_view)}} onAdd={()=>setOverlay('add')} onQR={()=>setOverlay('qr')} onImport={()=>setOverlay(auth.logged_in?'import':'qrImport')} canAdd={auth.can_control} owner={auth.owner}/>}
    {screen==='radio'&&channel&&<Radio key={auth.account_gen+':'+signature} t={t} uids={uids} revision={revision} jump={jump} clearJump={()=>setJump(undefined)}
-    theater={theater} onTheater={toggleTheater} controls={controls} mark={mark} onPin={id=>{if(jump?.revision.revision_id===id)setPinned(jump.revision);else if(revision?.revision_id===id)setPinned(revision)}}
+    theater={theater} onTheater={toggleTheater} controls={controls} mark={mark} onPin={id=>{if(jump?.revision.revision_id===id)setPinned({uids:signature,value:jump.revision});else if(revision?.revision_id===id)setPinned({uids:signature,value:revision})}}
     resume={radioResume} resync={resync} random={random} left={left} right={right} setLeft={setLeft} setRight={setRight}
     annotationOpen={annotationOpen} setAnnotation={setAnnotation} defaultMuted={settings.default_muted} canEdit={auth.can_control}
     capability={capability} owner={auth.owner} onToolsInstalled={refreshTools} skip={settings.skip_silence} onSkip={v=>{void edit({skip_silence:v}).catch(report)}}
-    onRefresh={refreshCatalog}
+    onRefresh={refreshCatalog} channelLive={Boolean(liveByUID[channel.uid])} catalogLoading={catalogPending.some(uid=>uids.includes(uid))}
+    onOpenLive={()=>navigate('live')} onAddToPlaylist={addToPlaylist}
     roots={auth.owner?(settings.roots||[]):[]} configRevision={settings.revision} onSettings={()=>void reload().catch(report)}/>}
+   {screen==='live'&&liveError&&<div className="global-note" role="alert">{liveError}<button type="button" className="quiet" onClick={()=>{setLiveTick(n=>n+1);void refreshStatus(true)}}>{t('refreshStatus')}</button></div>}
    {screen==='live'&&channel&&<Live key={channel.room_id+':'+auth.account_gen} channel={channel} room={liveRooms[channel.room_id]} chat={chat} auth={auth} t={t}
-    right={chatOpen} setRight={v=>{setChatOpen(v);save('chat-open',v)}} theater={theater} onTheater={toggleTheater} controls={controls} muted={settings.default_muted} refreshStatus={()=>void refreshStatus()}/>}
-   {screen==='live'&&liveError&&<p className="global-note" role="status">{t('error')}</p>}
-   {screen==='epg'&&<Guide revision={epgRevision} t={t} jump={part=>{if(epgRevision){setJump({part,revision:epgRevision,uids});navigate('radio')}}}/>}
-   {screen==='playlist'&&<Playlist key={auth.account_gen} t={t} auth={auth} muted={settings.default_muted} controls={controls}/>}
-   {screen==='wall'&&<Wall cards={wall} setCards={setWall} chat={roomFeed} auth={auth} t={t} focus={wallFocus} setFocus={setWallFocus}/>}
-   {screen==='dashboard'&&<Dashboard key={dashboardRoom+':'+auth.account_gen} room={dashboardRoom==='0'?'':dashboardRoom} setRoom={setChosenRoom} channels={channels} auth={auth} t={t} events={roomFeed[dashboardRoom]||[]}/>}
-   {screen==='recorder'&&<Recorder auth={auth} t={t} roots={settings.roots||[]} cap={capability} changes={recorderChange} muted={settings.default_muted} tray={settings.tray_enabled} setTray={v=>void edit({tray_enabled:v}).catch(report)} onSettings={()=>void reload().catch(report)}/>}
-   {screen==='social'&&<Social channel={channel} auth={auth} t={t} configRevision={settings.revision} reload={()=>void reload().catch(report)}/>}
-   {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t}/>}
-   {channel&&screen!=='onboarding'&&!theater&&<button className="icon floating-status" aria-label={t('live')} title={t('live')} onClick={()=>setDrawer(true)}><Activity size={20}/></button>}
-   {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} catalogVersion={revisionTick} onClose={()=>setDrawer(false)}/>}
+    right={chatOpen} setRight={v=>{setChatOpen(v);save('chat-open',v)}} theater={theater} onTheater={toggleTheater} controls={controls} muted={settings.default_muted} refreshStatus={()=>void refreshStatus()}
+    liveHint={Boolean(liveByUID[channel.uid])} liveError={liveError} onOpenWall={addRoomToWall} onOpenDashboard={openDashboardRoom} onOpenRecorder={openRecorderRoom} onOpenRadio={()=>navigate('radio')}/>}
+   {screen==='epg'&&<Guide revision={epgRevision} t={t} onRefresh={()=>{setPinned(undefined);refreshRevision(n=>n+1)}} jump={part=>{if(epgRevision){setJump({part,revision:epgRevision,uids});navigate('radio')}}}/>}
+   {screen==='playlist'&&<Playlist key={auth.account_gen} t={t} auth={auth} muted={settings.default_muted} controls={controls} initialImportURL={pendingPlaylistURL} clearInitialImport={()=>setPendingPlaylistURL('')}/>}
+   {screen==='wall'&&<Wall key={auth.account_gen} cards={wall} setCards={setWall} chat={roomFeed} auth={auth} t={t} focus={wallFocus} setFocus={setWallFocus} channels={channels} onAddChannel={()=>setOverlay('add')} onSaveChannel={saveRoomAsChannel}
+    onOpenDashboard={openDashboardRoom} onOpenRecorder={openRecorderRoom} onOpenLive={openLiveUID}/>}
+   {screen==='dashboard'&&<Dashboard key={dashboardRoom+':'+auth.account_gen} room={dashboardRoom==='0'?'':dashboardRoom} setRoom={setChosenRoom} channels={channels} auth={auth} t={t} events={roomFeed[dashboardRoom]||[]}
+    onSaveChannel={roomId=>saveRoomAsChannel({room_id:roomId,uid:'',name:roomId,title:'',avatar:'',live:false})} onOpenWall={openRoomIdInWall} onOpenRecorder={openRecorderRoom}/>}
+   {screen==='recorder'&&<Recorder auth={auth} t={t} roots={settings.roots||[]} cap={capability} changes={recorderChange} muted={settings.default_muted} tray={settings.tray_enabled} setTray={v=>void edit({tray_enabled:v}).catch(report)} onSettings={()=>void reload().catch(report)} channels={channels}
+    initialRoom={pendingRecorderRoom} clearInitialRoom={()=>setPendingRecorderRoom('')} onBrowseLocal={()=>setOverlay('local')} onOpenDashboard={openDashboardRoom} onOpenLive={openLiveUID} onOpenWall={openRoomIdInWall}/>}
+   {screen==='social'&&<Social key={channel?.uid||'none'} channel={channel} auth={auth} t={t} configRevision={settings.revision} reload={()=>void reload().catch(report)}/>}
+   {screen==='insights'&&<Insights channel={channel} channels={channels} auth={auth} t={t} onAccount={()=>setOverlay('qr')} onAddChannel={()=>setOverlay('add')}/>}
+   {drawer&&<StatusDrawer key={channel?.uid} channel={channel} status={roomId?liveRooms[roomId]:undefined} auth={auth} t={t} catalogVersion={revisionTick} onClose={()=>setDrawer(false)} onNavigate={(v:View)=>{setDrawer(false);navigate(v)}}/>}
    {screen==='settings'&&<Settings value={settings} channels={channels} auth={auth} capability={capability} t={t} locale={locale} edit={edit} reload={reload} onAccount={()=>setOverlay('qr')}
-    onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={appearance} onToolsInstalled={refreshTools}/>}
+    onAdd={()=>setOverlay('add')} onBrowse={()=>setOverlay('local')} onUpdate={()=>void checkUpdate()} onStop={()=>{if(!stopPending&&window.confirm(t('stop')+'？'))void stop()}} stale={stale} appearance={settingsAppearance} onToolsInstalled={refreshTools}/>}
    {screen==='about'&&<About t={t} capability={capability} revision={epgRevision} channels={channels} onUpdate={()=>void checkUpdate()} onDiagnostics={()=>setOverlay('diagnostics')} stale={stale}/>}
-   {overlay==='add'&&<AddChannel revision={settings.revision} auth={auth} t={t} onClose={()=>setOverlay(null)} onChanged={()=>void reload().catch(report)}/>}
-   {overlay==='qr'&&auth.owner&&<QR status={auth} t={t} locale={locale} onClose={()=>setOverlay(null)} onSigned={()=>void refreshStatus()} onChecked={value=>{
+   {(overlay==='add'||overlay==='import')&&<AddChannel initialImport={overlay==='import'} existingUIDs={channels.map(c=>c.uid)} revision={settings.revision} auth={auth} t={t} onClose={()=>setOverlay(null)}
+    onChanged={added=>{const had=channels.length>0;void reload().then(()=>{if(added&&!had&&screen==='onboarding'&&settings)navigate(hashView()||settings.startup_view)}).catch(report)}}/>}
+   {(overlay==='qr'||overlay==='qrImport')&&auth.owner&&<QR initialScan={overlay==='qrImport'} status={auth} t={t} locale={locale} onClose={()=>setOverlay(null)} onSigned={()=>setOverlay(overlay==='qrImport'?'import':null)} onChecked={value=>{
     if(value.account_gen<authGeneration.current)return
     statusSequence.current++
     applyAuth(value);setChecking(false)
@@ -491,17 +576,13 @@ function App(){
    {overlay==='local'&&auth.owner&&<LocalBrowser roots={settings.roots||[]} t={t} onClose={()=>setOverlay(null)} capability={capability} onToolsInstalled={refreshTools} defaultMuted={settings.default_muted}/>}
    {overlay==='diagnostics'&&<Diagnostics t={t} onClose={()=>setOverlay(null)} owner={auth.owner} view={screen} theme={theme} locale={locale}/>}
    {overlay==='shortcutHelp'&&<Modal title={t('shortcuts')} t={t} onClose={()=>setOverlay(null)}>
-    <dl className="shortcut-help">{shortcutActions.map(action=><div key={action}><dt>{t(action)}</dt><dd><kbd>{settings.shortcuts[action]||'—'}</kbd></dd></div>)}
+    <dl className="shortcut-help">{shortcutActions.map(action=><div key={action}><dt>{t(action)}</dt><dd><kbd>{formatKeyCode(settings.shortcuts[action]||'',t)}</kbd></dd></div>)}
      <div><dt>{t('mark')}</dt><dd><kbd>M</kbd></dd></div><div><dt>{t('close')}</dt><dd><kbd>Esc</kbd></dd></div></dl>
    </Modal>}
-   {overlay==='update'&&<Modal title={t('updates')} onClose={()=>setOverlay(null)} t={t}>
-    {restart?<p role="status">{t('restartUpdate')}</p>:updateError?<div className="stack"><p role="alert">{updateError}</p><button onClick={()=>void checkUpdate()}>{t('retry')}</button></div>:!update?<p>{t('check')}</p>:update.available?
-     <div className="release-list"><h3>{t('releases')}</h3>{update.releases.map(r=><article key={r.version}><strong>{r.version}</strong><p>{r.body}</p></article>)}</div>:<p>{t('noUpdate')}</p>}
-    <div className="button-row">{update?.verified_install&&<button className="primary" disabled={installing||restart} onClick={()=>void install()}>{t('installUpdate')}</button>}{update?.available&&<a className="button primary" href={update.download_url} target="_blank" rel="noreferrer">{t('download')}</a>}
-     <button onClick={()=>setOverlay(null)}>{t('later')}</button>
-     <button onClick={()=>{save('update-snooze',Date.now()+86_400_000);setOverlay(null)}}>{t('snooze')}</button>
-     <button onClick={()=>{save('update-muted',true);setOverlay(null);if(auth.can_control)void edit({auto_update:false}).catch(report)}}>{t('muteUpdates')}</button></div>
-   </Modal>}
+   {overlay==='update'&&<UpdateDialog update={update} checkError={updateError} owner={auth.owner} t={t}
+    check={()=>void checkUpdate()} close={()=>setOverlay(null)}
+    snooze={()=>{save('update-snooze',Date.now()+86_400_000);setOverlay(null)}}
+    mute={()=>{save('update-muted',true);setOverlay(null);if(auth.can_control)void edit({auto_update:false}).catch(report)}}/>}
   </>:<main className="workbench">{banner?<><p role="alert">{banner}</p><button onClick={()=>{void refreshStatus();if(auth)void reload().then(()=>setReady(true)).catch(report)}}>{t('retry')}</button></>:<p role="status">{t('check')}</p>}</main>}
  </>
 }

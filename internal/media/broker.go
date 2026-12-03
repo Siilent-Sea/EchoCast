@@ -205,7 +205,7 @@ func (b *Broker) Fetch(ctx context.Context, r Resource, method, byteRange, ifRan
 		return nil, err
 	}
 	req.Header.Set("Referer", r.Referer)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", WebUserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	if byteRange != "" {
 		req.Header.Set("Range", byteRange)

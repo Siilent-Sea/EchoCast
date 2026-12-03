@@ -25,3 +25,16 @@ func syncDir(dir string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+func privateProfileDir(parent string) (string, error) {
+	return os.MkdirTemp(parent, ".echocast-migration-")
+}
+
+func createPrivateDir(dir string) error { return os.Mkdir(dir, 0700) }
+
+func publishProfile(staged, destination string) error {
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		return os.ErrExist
+	}
+	return os.Rename(staged, destination)
+}

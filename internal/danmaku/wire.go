@@ -185,10 +185,27 @@ func JSON(payload []byte) (Event, bool) {
 		style, who, medal := list(at(raw.Info, 0)), list(at(raw.Info, 2)), list(at(raw.Info, 3))
 		event.Text, event.UID, event.Name = text(at(raw.Info, 1)), text(at(who, 0)), text(at(who, 1))
 		event.Guard, event.Color, event.Medal = number(at(raw.Info, 7)), number(at(style, 3)), text(at(medal, 1))
+		event.TS = number(at(style, 4))
 		a, _ := at(who, 2).(bool)
 		event.Admin = a || number(at(who, 2)) != 0
 		if img, ok := at(style, 13).(map[string]any); ok {
 			event.Image = image(text(img["url"]))
+		}
+		if meta, ok := at(style, 15).(map[string]any); ok {
+			switch extra := meta["extra"].(type) {
+			case string:
+				var parsed struct {
+					ID string `json:"id_str"`
+				}
+				if json.Unmarshal([]byte(extra), &parsed) == nil && parsed.ID != "" {
+					event.ID = parsed.ID
+				}
+			case map[string]any:
+				event.ID = text(extra["id_str"])
+			}
+		}
+		if event.ID == "" && (event.UID != "" || event.TS != 0) {
+			event.ID = event.UID + ":" + strconv.FormatInt(event.TS, 10) + ":" + event.Text
 		}
 		return event, event.Text != "" || event.Image != ""
 	case "SEND_GIFT_V2", "INTERACT_WORD_V2", "ONLINE_RANK_V3":
@@ -232,6 +249,9 @@ func JSON(payload []byte) (Event, bool) {
 			}
 		case "INTERACT_WORD":
 			event.Action = number(raw.Data["msg_type"])
+			if event.ID == "" && (event.UID != "" || event.TS != 0) {
+				event.ID = event.UID + ":" + strconv.FormatInt(event.TS, 10) + ":" + strconv.FormatInt(event.Action, 10)
+			}
 		case "ONLINE_RANK_COUNT":
 			event.Count = number(raw.Data["count"])
 		}
@@ -311,6 +331,9 @@ func decodePB(kind, encoded string) (Event, bool) {
 	case "INTERACT_WORD_V2":
 		e.UID, e.Name, e.Action, e.TS = id(p[1]), fieldText(p[2]), int64(p[5].n), int64(p[7].n)
 		e.Image = image(fieldText(protobuf(protobuf(p[22].b)[2].b)[2]))
+		if e.ID == "" && (e.UID != "" || e.TS != 0) {
+			e.ID = e.UID + ":" + strconv.FormatInt(e.TS, 10) + ":" + strconv.FormatInt(e.Action, 10)
+		}
 	case "ONLINE_RANK_V3":
 		e.Count = int64(p[2].n)
 	}

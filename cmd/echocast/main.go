@@ -26,6 +26,7 @@ import (
 
 	"echocast/internal/buildinfo"
 	"echocast/internal/desktop"
+	"echocast/internal/profiledata"
 	"echocast/internal/server"
 	"echocast/internal/store"
 	"echocast/web"
@@ -57,25 +58,20 @@ func (i instance) address() string {
 	}
 	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(i.Port))
 }
-func profileDir() string {
-	if dir := os.Getenv("ECHOCAST_DATA_DIR"); dir != "" {
-		return dir
-	}
+func selectProfile(explicit string, resume bool) profiledata.Selection {
 	home, _ := os.UserHomeDir()
-	switch runtime.GOOS {
-	case "darwin":
-		return filepath.Join(home, "Library", "Application Support", "EchoCast")
-	case "windows":
-		if base := os.Getenv("LOCALAPPDATA"); base != "" {
-			return filepath.Join(base, "EchoCast")
+	hooks := profiledata.Hooks{Platform: runtime.GOOS, Home: home, Getenv: os.Getenv,
+		Executable: os.Executable, Lstat: os.Lstat, Writable: profiledata.Writable}
+	selection := profiledata.Resolve(explicit, hooks)
+	if resume {
+		inferred := profiledata.Resolve("", hooks)
+		left, leftErr := filepath.EvalSymlinks(selection.Path)
+		right, rightErr := filepath.EvalSymlinks(inferred.Path)
+		if leftErr == nil && rightErr == nil && left == right {
+			return inferred
 		}
-		return filepath.Join(home, "AppData", "Local", "EchoCast")
-	default:
-		if base := os.Getenv("XDG_DATA_HOME"); base != "" {
-			return filepath.Join(base, "echocast")
-		}
-		return filepath.Join(home, ".local", "share", "echocast")
 	}
+	return selection
 }
 func readInstance(dir string) (instance, error) {
 	var i instance
@@ -177,7 +173,7 @@ func main() {
 	}
 }
 func run() error {
-	dir := flag.String("data-dir", profileDir(), "profile directory")
+	dir := flag.String("data-dir", "", "profile directory")
 	host := flag.String("host", "127.0.0.1", "listen IP (127.0.0.1, ::1, 0.0.0.0 or ::)")
 	port := flag.Int("port", 17321, "listen port; 0 chooses an ephemeral port")
 	bookmark := flag.String("bookmark", "", "open an echocast://open bookmark")
@@ -197,8 +193,9 @@ func run() error {
 	if *apply != "" {
 		return applyUpdate(*dir, *apply, *updateParent, flag.Args())
 	}
+	selection := selectProfile(*dir, os.Getenv("ECHOCAST_RESUME_DEFAULT_PROFILE") == "true")
 	if *stop {
-		return stopProfile(*dir)
+		return stopProfile(selection.Path)
 	}
 	fragment, err := desktop.Bookmark(*bookmark)
 	if err != nil {
@@ -222,12 +219,42 @@ func run() error {
 		pin = hex.EncodeToString(digest[:])
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
 	}
-	profile, err := store.OpenProfile(*dir)
+	token := *lanToken
+	if token == "" {
+		token = store.ID()
+	}
+	options := serviceOptions{host: *host, port: *port, smokePort: *port, noBrowser: *noBrowser, exactPort: os.Getenv("ECHOCAST_UPDATE_RESTART") == "1",
+		smokeNoBrowser: *noBrowser, proxy: *proxy, tlsConfig: tlsConfig, pin: pin, fragment: fragment,
+		config: server.Config{LANToken: token, LAN: ip.IsUnspecified(), LanNoAuth: *noAuth, LanControl: *lanControl,
+			Secure: *proxy || tlsConfig != nil, AutoExit: !*noExit, AllowedHosts: strings.Split(*allowed, ",")}}
+	for {
+		options.restarting = false
+		if err := options.serve(&selection); err != nil || !options.restarting {
+			return err
+		}
+	}
+}
+
+type serviceOptions struct {
+	config                                                  server.Config
+	tlsConfig                                               *tls.Config
+	host, pin, fragment                                     string
+	port, smokePort                                         int
+	noBrowser, smokeNoBrowser, proxy, restarting, exactPort bool
+}
+
+func (o *serviceOptions) serve(selection *profiledata.Selection) error {
+	if selection.Reason == "portable_new" {
+		if err := store.CreatePortableDir(selection.Path); err != nil {
+			return err
+		}
+	}
+	profile, err := store.OpenProfile(selection.Path)
 	if errors.Is(err, store.ErrLocked) {
-		i, readErr := readInstance(*dir)
+		i, readErr := readInstance(selection.Path)
 		if readErr == nil && verifyInstance(controlClient(i), i) {
-			if !*noBrowser {
-				openBrowser(i.address() + fragment)
+			if !o.noBrowser {
+				openBrowser(i.address() + o.fragment)
 				return nil
 			}
 		}
@@ -243,27 +270,13 @@ func run() error {
 	}
 	defer serverLog.Close()
 	logger := log.New(serverLog, "", log.Ldate|log.Ltime|log.LUTC)
-	var listener net.Listener
-	cfg := listenConfig()
-	attempts := 1
-	if *port != 0 {
-		attempts = 21
-	}
-	for n := 0; n < attempts && *port+n <= 65535; n++ {
-		listener, err = cfg.Listen(context.Background(), "tcp", net.JoinHostPort(*host, strconv.Itoa(*port+n)))
-		if err == nil {
-			break
-		}
-		if !addressInUse(err) {
-			return err
-		}
-	}
+	listener, err := bindService(o.host, o.port, o.exactPort)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	i := instance{ID: store.ID(), PID: os.Getpid(), Host: *host, Port: listener.Addr().(*net.TCPAddr).Port, Build: buildinfo.BuildTime,
-		Token: store.ID(), TLS: tlsConfig != nil, Certificate: pin}
+	i := instance{ID: store.ID(), PID: os.Getpid(), Host: o.host, Port: listener.Addr().(*net.TCPAddr).Port, Build: buildinfo.BuildTime,
+		Token: store.ID(), TLS: o.tlsConfig != nil, Certificate: o.pin}
 	ctx, shutdown := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer shutdown()
 	localURL := i.address()
@@ -275,13 +288,21 @@ func run() error {
 	}
 	defer local.Close()
 	jobURL := "http://" + local.Addr().String()
-	token := *lanToken
-	if token == "" {
-		token = store.ID()
+	config := o.config
+	config.DataDir, config.InstanceID, config.ControlToken = profile.Dir, i.ID, i.Token
+	config.Profile = *selection
+	config.Profile.Path = profile.Dir
+	config.LocalURL, config.PublicURL = jobURL, localURL
+	config.OpenConsole = func() { openBrowser(localURL) }
+	config.Shutdown, config.Logger = shutdown, logger
+	config.ApplyUpdate = func(id string) error {
+		return launchUpdater(profile.Dir, id, i.Port, selection.Mode != "explicit")
 	}
-	serverConfig, err := configureSmoke(server.Config{DataDir: profile.Dir, InstanceID: i.ID, ControlToken: i.Token, LANToken: token, LocalURL: jobURL,
-		LAN: ip.IsUnspecified(), LanNoAuth: *noAuth, LanControl: *lanControl, Secure: *proxy || i.TLS, AutoExit: !*noExit,
-		PublicURL: localURL, OpenConsole: func() { openBrowser(localURL) }, AllowedHosts: strings.Split(*allowed, ","), Shutdown: shutdown, Logger: logger, ApplyUpdate: func(id string) error { return launchUpdater(profile.Dir, id) }}, *port, *noBrowser, *noExit)
+	migrate := make(chan string, 1)
+	if selection.CanMigrate {
+		config.MigrateProfile = func(target string) { migrate <- target }
+	}
+	serverConfig, err := configureSmoke(config, o.smokePort, o.smokeNoBrowser, !config.AutoExit)
 	if err != nil {
 		return err
 	}
@@ -290,7 +311,7 @@ func run() error {
 		return err
 	}
 	defer s.Close()
-	public := &http.Server{Handler: s, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: tlsConfig}
+	public := &http.Server{Handler: s, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: o.tlsConfig}
 	internal := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/v1/proxy/media/") && !strings.HasPrefix(r.URL.Path, "/api/v1/proxy/hls/") {
 			http.NotFound(w, r)
@@ -316,14 +337,14 @@ func run() error {
 	defer os.Remove(instancePath)
 	fmt.Println("EchoCast", localURL)
 	logger.Print("service_started")
-	if ip.IsUnspecified() {
-		if *noAuth {
+	if config.LAN {
+		if config.LanNoAuth {
 			fmt.Fprintln(os.Stderr, "WARNING: unpaired LAN access is enabled")
 		}
-		printPairing(i, token, *proxy)
+		printPairing(i, config.LANToken, o.proxy)
 	}
-	if !*noBrowser {
-		openBrowser(localURL + fragment)
+	if !o.noBrowser {
+		openBrowser(localURL + o.fragment)
 	}
 	var serveErr error
 	select {
@@ -334,11 +355,52 @@ func run() error {
 	s.Close()
 	internal.Close()
 	logger.Print("service_stopped")
+	select {
+	case target := <-migrate:
+		if err := store.CopyProfile(profile.Dir, target); err != nil {
+			selection.Migration = "failed"
+			logger.Print("profile_migration_failed")
+		} else {
+			*selection = profiledata.Selection{Path: target, Mode: "portable", Reason: "portable_existing", Migration: "done"}
+			logger.Print("profile_migrated")
+			if exe, err := os.Executable(); err == nil {
+				registerProfile(exe, target)
+			}
+		}
+		o.port, o.noBrowser, o.restarting, o.exactPort = i.Port, true, true, true
+	default:
+	}
+
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		return nil
 	}
 	return serveErr
 }
+func bindService(host string, port int, exact bool) (net.Listener, error) {
+	cfg := listenConfig()
+	attempts := 1
+	if port != 0 {
+		attempts = 21
+	}
+	var last error
+	for n := 0; n < attempts && port <= 65535; n++ {
+		listener, err := cfg.Listen(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err == nil {
+			return listener, nil
+		}
+		if !addressInUse(err) {
+			return nil, err
+		}
+		last = err
+		if exact {
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			port++
+		}
+	}
+	return nil, last
+}
+
 func printPairing(i instance, token string, proxy bool) {
 	addresses, _ := net.InterfaceAddrs()
 	for _, address := range addresses {

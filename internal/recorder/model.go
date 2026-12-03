@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"echocast/internal/radio"
 	"echocast/internal/segments"
@@ -123,22 +124,31 @@ func RenderTemplate(cfg Settings, room Room, title string, at time.Time, seq uin
 		return "", ErrSettings
 	}
 	for i, part := range parts {
-		if part == "" || part == "." || part == ".." {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(variables.ReplaceAllString(part, ""), "{}") {
 			return "", ErrSettings
 		}
+		unknown := false
 		part = variables.ReplaceAllStringFunc(part, func(raw string) string {
 			key := variables.FindStringSubmatch(raw)[1]
 			value, ok := v[key]
 			if !ok {
+				unknown = true
 				return raw
 			}
 			return store.Component(value)
 		})
-		if strings.ContainsAny(part, "{}") {
+		if unknown {
 			return "", ErrSettings
 		}
-		if rs := []rune(part); len(rs) > 65 {
-			part = string(rs[:65])
+		// Leave room for the sequence, opaque ID and extension on filesystems
+		// that limit each component to 255 UTF-8 bytes.
+		count := 0
+		for offset, ch := range part {
+			if count == 65 || offset+utf8.RuneLen(ch) > 210 {
+				part = part[:offset]
+				break
+			}
+			count++
 		}
 		parts[i] = store.Component(part)
 	}

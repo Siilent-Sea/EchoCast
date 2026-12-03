@@ -1,12 +1,12 @@
 import {useEffect,useMemo,useRef,useState,type RefObject} from 'react'
 import {Heart,ListMusic,Music2,Play,Shuffle} from 'lucide-react'
-import {api,query} from './api'
+import {APIError,api,query} from './api'
 import {mse} from './media'
 import {playbackNext} from './playbackOrder'
 import {Player,type Controls,type Loop} from './Player'
 import {Empty,Modal,errorText,save,stored} from './ui'
 import {timestamp,type Plan,type Status} from './types'
-import type {T} from './i18n'
+import type {Key,T} from './i18n'
 
 type Tags={language?:string;style?:string;vocalist?:string}
 type Track={id:string;title:string;artist:string;cover:string;duration_sec:number;favorite:boolean;tags:Tags}
@@ -17,6 +17,19 @@ type Active={id:string;offset:number;serial:number}
 const axes=[['language','languageTag'],['style','styleTag'],['vocalist','vocalist']] as const
 const languages=['Chinese','Japanese','English','Korean','Other']
 const styles=['Pop','Ballad','Rock','Dance','Folk','Traditional','Jazz','Classic',"Children's",'ACG','Uncategorized']
+const languageKeys:Record<string,Key>={
+ Chinese:'langChinese',Japanese:'langJapanese',English:'langEnglish',Korean:'langKorean',Other:'langOther',
+}
+const styleKeys:Record<string,Key>={
+ Pop:'stylePop',Ballad:'styleBallad',Rock:'styleRock',Dance:'styleDance',Folk:'styleFolk',
+ Traditional:'styleTraditional',Jazz:'styleJazz',Classic:'styleClassic',"Children's":'styleChildrens',
+ ACG:'styleACG',Uncategorized:'styleUncategorized',
+}
+const tagDisplay=(axis:keyof Tags,value:string|undefined,t:T)=>{
+ if(!value)return ''
+ const key=axis==='language'?languageKeys[value]:axis==='style'?styleKeys[value]:undefined
+ return key?t(key):value
+}
 function shuffled(ids:string[]):string[]{
  const copy=ids.slice()
  for(let i=copy.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[copy[i],copy[j]]=[copy[j],copy[i]]}
@@ -32,12 +45,16 @@ function lrc(text:string){
  }
  return rows.sort((a,b)=>a.at-b.at)
 }
-export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;controls:RefObject<Controls|null>}){
+export function Playlist({t,auth,muted,controls,initialImportURL,clearInitialImport}:{
+ t:T;auth:Status;muted:boolean;controls:RefObject<Controls|null>;initialImportURL?:string;clearInitialImport?:()=>void
+}){
  const [library,setLibrary]=useState<Library>()
  const [id,setId]=useState(()=>stored('playlist-selected',''))
  const [detail,setDetail]=useState<Detail>()
+ const [detailRefresh,setDetailRefresh]=useState(0)
  const [name,setName]=useState('')
  const [source,setSource]=useState('')
+ const [prefillHint,setPrefillHint]=useState(false)
  const [dialog,setDialog]=useState<'new'|'rename'|'tags'|null>(null)
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
@@ -58,6 +75,7 @@ export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;
  const [playing,setPlaying]=useState(false)
  const serial=useRef(0)
  const video=useRef<HTMLVideoElement>(null)
+ const importInput=useRef<HTMLInputElement>(null)
  const lyricLine=useRef<HTMLParagraphElement>(null)
  const resume=useRef('')
  const saveClock=useRef(0)
@@ -71,16 +89,24 @@ export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;
   setId(k=>list.playlists.some(l=>l.id===k)?k:list.playlists[0]?.id||'')
   return list
  }
- const loadDetail=async(list=id)=>{if(list)setDetail(await api<Detail>('/playlists/'+encodeURIComponent(list)))}
  useEffect(()=>{void loadLibrary().catch(report)},[])
  useEffect(()=>{
-  setActive(undefined);setQueue([]);setSelected([]);setFilter({});resume.current=''
+  if(!initialImportURL)return
+  setSource(initialImportURL)
+  setPrefillHint(true)
+  clearInitialImport?.()
+  requestAnimationFrame(()=>importInput.current?.focus())
+ },[initialImportURL,clearInitialImport])
+ useEffect(()=>{
+  setActive(undefined);setQueue([]);setSelected([]);setFilter({});setDestination('');resume.current=''
+ },[id])
+ useEffect(()=>{
   if(!id){setDetail(undefined);return}
   save('playlist-selected',id)
   const ctl=new AbortController()
-  void api<Detail>(playlistPath,'GET',undefined,ctl.signal).then(setDetail).catch(e=>{if(!ctl.signal.aborted)report(e)})
+  void api<Detail>(playlistPath,'GET',undefined,ctl.signal).then(value=>{if(!ctl.signal.aborted)setDetail(value)}).catch(e=>{if(!ctl.signal.aborted)report(e)})
   return()=>ctl.abort()
- },[id])
+ },[id,detailRefresh])
  useEffect(()=>{
   if(!featured||resume.current===id)return
   resume.current=id
@@ -105,8 +131,14 @@ export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;
   [featured,keyword,favorites,filter])
  const run=async(work:()=>Promise<unknown>,refresh=true)=>{
   setError('');setBusy(true)
-  try{await work();if(refresh){const list=await loadLibrary();if(list.playlists.some(v=>v.id===id))await loadDetail()}}
-  catch(e){report(e)}
+  try{await work();if(refresh){await loadLibrary();setDetailRefresh(v=>v+1)}}
+  catch(e){
+   report(e)
+   if(e instanceof APIError&&e.status===409){
+    await loadLibrary().catch(()=>{})
+    setDetailRefresh(v=>v+1)
+   }
+  }
   finally{setBusy(false)}
  }
  const select=(item:string,order?:string[],offset=0)=>{
@@ -141,16 +173,22 @@ export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;
   if(active&&Math.abs(value-saveClock.current)>=1){saveClock.current=value;save('playlist-pos-'+id,{id:active.id,offset:value})}
  }
  const lrcVisible=overlay&&lyricRows.length>0
+ const hasPlaylists=Boolean(library?.playlists.length)
+ const hasFilter=Boolean(keyword||favorites||Object.values(filter).some(Boolean))
+ const allFilteredSelected=filtered.length>0&&filtered.every(r=>selected.includes(r.id))
  return <main className="workbench">
-  <header className="workspace-head"><h1><ListMusic size={26}/>{t('playlist')}</h1><div className="button-row">
-   <select aria-label={t('playlist')} value={id} onChange={e=>setId(e.target.value)}><option value="">—</option>{library?.playlists.map(p=><option key={p.id} value={p.id}>{p.name} · {p.count}</option>)}</select>
-   <button className="primary" disabled={!auth.can_control||!library} onClick={()=>{setName('');setDialog('new')}}>{t('newList')}</button>
-   {featured&&<><button disabled={!auth.can_control||busy} onClick={()=>{setName(featured.playlist.name);setDialog('rename')}}>{t('rename')}</button>
-    <button disabled={!auth.can_control||busy} onClick={()=>{if(window.confirm(t('remove')+' '+featured.playlist.name+'?'))void run(()=>api(playlistPath,'DELETE',{expected_revision:featured.revision}))}}>{t('remove')}</button></>}
-  </div></header>
+  <header className="workspace-head"><h1><ListMusic size={26}/>{t('playlist')}</h1>
+   {hasPlaylists&&<div className="button-row">
+    <select aria-label={t('playlist')} value={id} onChange={e=>setId(e.target.value)}><option value="">—</option>{library?.playlists.map(p=><option key={p.id} value={p.id}>{p.name} · {p.count}</option>)}</select>
+    <button className="primary" disabled={!auth.can_control||!library} onClick={()=>{setName('');setDialog('new')}}>{t('newList')}</button>
+    {featured&&<><button disabled={!auth.can_control||busy} onClick={()=>{setName(featured.playlist.name);setDialog('rename')}}>{t('rename')}</button>
+     <button className="danger" disabled={!auth.can_control||busy} onClick={()=>{if(window.confirm(t('remove')+' '+featured.playlist.name+'?'))void run(()=>api(playlistPath,'DELETE',{expected_revision:featured.revision}))}}>{t('remove')}</button></>}
+   </div>}
+  </header>
   {error&&<p role="status" className="notice">{error}<button onClick={()=>setError('')}>{t('close')}</button></p>}
+  {prefillHint&&source&&<p role="status" className="notice">{t('addToPlaylist')} · {source}<button onClick={()=>setPrefillHint(false)}>{t('close')}</button></p>}
   {track&&active&&<section className="song-stage">
-   <Player t={t} defaultMuted={muted} theater={false} controls={controls} video={video} heading={track.title} subtitle={track.artist}
+   <Player audioScope="playlist" t={t} defaultMuted={muted} theater={false} controls={controls} video={video} heading={track.title} subtitle={track.artist}
     source={{key:id+':'+active.serial,offset:active.offset,load:async(signal,qn)=>{
      const enabled=mse();try{return await loadPlan(signal,qn,enabled)}catch(e){if(!enabled||signal.aborted)throw e;return loadPlan(signal,qn,false)}
     }}}
@@ -175,43 +213,55 @@ export function Playlist({t,auth,muted,controls}:{t:T;auth:Status;muted:boolean;
    </div>
   </section>}
   {featured?<section className="surface">
-   <form className="button-row" onSubmit={e=>{e.preventDefault();void run(async()=>{await api(playlistPath+'/import','POST',{expected_revision:featured.revision,value:source});setSource('')})}}>
-    <input aria-label={t('importMedia')} placeholder={t('importMedia')} value={source} onChange={e=>setSource(e.target.value)} disabled={!auth.can_control}/>
-    <button disabled={!auth.can_control||busy||!source.trim()}>{t('importMedia')}</button>
+   <form className="button-row" onSubmit={e=>{e.preventDefault();void run(async()=>{await api(playlistPath+'/import','POST',{expected_revision:featured.revision,value:source});setSource('');setPrefillHint(false)})}}>
+    <input ref={importInput} aria-label={t('importMedia')} placeholder={t('importMedia')} value={source} onChange={e=>setSource(e.target.value)} disabled={!auth.can_control}/>
+    <button className="primary" disabled={!auth.can_control||busy||!source.trim()}>{t('importMedia')}</button>
     <button type="button" disabled={!auth.can_control||busy||!featured.playlist.sources.length} onClick={()=>void run(()=>api(playlistPath+'/refresh','POST',{expected_revision:featured.revision}))}>{t('refreshData')}</button>
    </form>
-   <div className="button-row">
-    <button disabled={!filtered.length} onClick={()=>playAll(false)}><Play size={16}/>{t('playAll')}</button>
-    <button disabled={!filtered.length} onClick={()=>playAll(true)}><Shuffle size={16}/>{t('shufflePlay')}</button>
-    <input aria-label={t('search')} placeholder={t('search')} value={keyword} onChange={e=>setKeyword(e.target.value)}/>
-    <button aria-pressed={favorites} onClick={()=>setFavorites(!favorites)}>{t('favorites')}</button>
-    {axes.map(([key,label])=>featured.axes[key]&&<select key={key} aria-label={t(label)} value={filter[key]||''} onChange={e=>setFilter({...filter,[key]:e.target.value})}>
-     <option value="">{t(label)} · {t('all')}</option>{featured.axes[key]?.map(v=><option key={v}>{v}</option>)}</select>)}
-   </div>
-   {auth.can_control&&selected.length>0&&<div className="button-row">
-    <span>{t('selected')} {selected.length}</span><button onClick={()=>{setTags({});setDialog('tags')}}>{t('editTags')}</button>
-    <select aria-label={t('move')} value={destination} onChange={e=>setDestination(e.target.value)}><option value="">{t('move')}</option>{library?.playlists.filter(p=>p.id!==id).map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
-    <button disabled={!destination||busy} onClick={()=>void run(async()=>{await editTracks(selected,{move_to:destination});setSelected([])})}>{t('move')}</button>
-   </div>}
-   <div className="table-scroll"><table><thead><tr><th>{t('selected')}</th><th>{t('title')}</th><th>{t('vocalist')}</th><th>{t('styleTag')}</th><th>{t('duration')}</th><th>{t('play')}</th></tr></thead>
-    <tbody>{filtered.map(row=><tr key={row.id} className={active?.id===row.id?'song-current':''}>
-     <td><input type="checkbox" aria-label={t('selected')+' '+row.title} checked={selected.includes(row.id)} onChange={e=>setSelected(e.target.checked?[...selected,row.id]:selected.filter(x=>x!==row.id))}/></td>
-     <td>{row.title}{row.favorite&&' ♥'}</td><td>{row.tags.vocalist||row.artist}</td><td>{row.tags.style}</td><td>{timestamp(row.duration_sec)}</td>
-     <td><button aria-label={t('play')+' '+row.title} onClick={()=>select(row.id,filtered.map(x=>x.id))}><Play size={16}/></button></td>
-    </tr>)}</tbody></table>{!filtered.length&&<p>{t('noData')}</p>}</div>
-  </section>:<Empty title={t('playlist')} detail={t('noData')}/>}
+   {featured.playlist.tracks.length>0?<>
+    <div className="button-row">
+     <button className="primary" disabled={!filtered.length} onClick={()=>playAll(false)}><Play size={16}/>{t('playAll')}</button>
+     <button disabled={!filtered.length} onClick={()=>playAll(true)}><Shuffle size={16}/>{t('shufflePlay')}</button>
+     <input aria-label={t('search')} placeholder={t('search')} value={keyword} onChange={e=>setKeyword(e.target.value)}/>
+     <button aria-pressed={favorites} onClick={()=>setFavorites(!favorites)}>{t('favorites')}</button>
+     {axes.map(([key,label])=>featured.axes[key]&&<select key={key} aria-label={t(label)} value={filter[key]||''} onChange={e=>setFilter({...filter,[key]:e.target.value})}>
+      <option value="">{t(label)} · {t('all')}</option>{featured.axes[key]?.map(v=><option key={v} value={v}>{tagDisplay(key,v,t)}</option>)}</select>)}
+    </div>
+    {auth.can_control&&selected.length>0&&<div className="button-row">
+     <span>{t('selected')} {selected.length}</span><button onClick={()=>{setTags({});setDialog('tags')}}>{t('editTags')}</button>
+     <select aria-label={t('move')} value={destination} onChange={e=>setDestination(e.target.value)}><option value="">{t('move')}</option>{library?.playlists.filter(p=>p.id!==id).map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
+     <button disabled={!destination||busy} onClick={()=>void run(async()=>{await editTracks(selected,{move_to:destination});setSelected([])})}>{t('move')}</button>
+    </div>}
+    {filtered.length>0?<div className="table-scroll"><table><thead><tr>
+     <th><input type="checkbox" aria-label={t('selected')} checked={allFilteredSelected} onChange={e=>setSelected(e.target.checked?filtered.map(r=>r.id):[])}/></th>
+     <th>{t('title')}</th><th>{t('vocalist')}</th><th>{t('styleTag')}</th><th>{t('duration')}</th><th>{t('play')}</th>
+    </tr></thead>
+     <tbody>{filtered.map(row=><tr key={row.id} className={active?.id===row.id?'song-current':''}>
+      <td><input type="checkbox" aria-label={t('selected')+' '+row.title} checked={selected.includes(row.id)} onChange={e=>setSelected(e.target.checked?[...selected,row.id]:selected.filter(x=>x!==row.id))}/></td>
+      <td>{row.title}{row.favorite&&' ♥'}</td><td>{row.tags.vocalist||row.artist}</td><td>{tagDisplay('style',row.tags.style,t)}</td><td>{timestamp(row.duration_sec)}</td>
+      <td><button aria-label={t('play')+' '+row.title} onClick={()=>select(row.id,filtered.map(x=>x.id))}><Play size={16}/></button></td>
+     </tr>)}</tbody></table></div>
+     :<Empty icon={<Music2 size={24}/>} title={t('noData')}>
+      {hasFilter&&<button type="button" onClick={()=>{setKeyword('');setFavorites(false);setFilter({})}}>{t('resetDefaults')}</button>}
+     </Empty>}
+   </>:<Empty icon={<Music2 size={24}/>} title={t('playlistNoTracks')} detail={t('playlistNoTracksDetail')}>
+    {auth.can_control&&<button type="button" onClick={()=>importInput.current?.focus()}>{t('addToPlaylist')}</button>}
+   </Empty>}
+  </section>:<Empty icon={<ListMusic size={24}/>} title={t('playlistEmptyTitle')} detail={t('playlistEmptyDetail')}>
+   <button className="primary" disabled={!auth.can_control||!library} onClick={()=>{setName('');setDialog('new')}}>{t('newList')}</button>
+  </Empty>}
   {(dialog==='new'||dialog==='rename')&&<Modal title={t(dialog==='new'?'newList':'rename')} onClose={()=>setDialog(null)} t={t}>
    <form className="button-row" onSubmit={e=>{e.preventDefault();void run(async()=>{
     if(dialog==='new'){const result=await api<{playlist:{id:string}}>('/playlists','POST',{expected_revision:library!.revision,name});setId(result.playlist.id)}
     else await api(playlistPath,'PATCH',{expected_revision:featured!.revision,name})
     setDialog(null)
-   })}}><input autoFocus value={name} aria-label={t('title')} onChange={e=>setName(e.target.value)}/><button disabled={busy||!name.trim()}>{t('save')}</button></form>
+   })}}><input autoFocus value={name} aria-label={t('title')} placeholder={t('title')} onChange={e=>setName(e.target.value)}/><button className="primary" disabled={busy||!name.trim()}>{t('save')}</button></form>
    {error&&<p role="alert">{error}</p>}
   </Modal>}
   {dialog==='tags'&&<Modal title={t('editTags')} onClose={()=>setDialog(null)} t={t}>
    <div className="fields">{axes.map(([key,label])=><label key={key}>{t(label)}{key==='vocalist'?<input value={tags[key]||''} onChange={e=>setTags({...tags,[key]:e.target.value})}/>:
-    <select value={tags[key]||''} onChange={e=>setTags({...tags,[key]:e.target.value})}><option value="">—</option>{(key==='language'?languages:styles).map(v=><option key={v}>{v}</option>)}</select>}</label>)}</div>
-   <div className="button-row"><button disabled={busy} onClick={()=>void run(async()=>{await editTracks(selected,{tags});setDialog(null)})}>{t('save')}</button>
+    <select value={tags[key]||''} onChange={e=>setTags({...tags,[key]:e.target.value})}><option value="">—</option>{(key==='language'?languages:styles).map(v=><option key={v} value={v}>{tagDisplay(key,v,t)}</option>)}</select>}</label>)}</div>
+   <div className="button-row"><button className="primary" disabled={busy} onClick={()=>void run(async()=>{await editTracks(selected,{tags});setDialog(null)})}>{t('save')}</button>
    <button disabled={busy} onClick={()=>void run(async()=>{await api(playlistPath+'/tags','PATCH',{expected_revision:featured!.tag_revision,track_ids:selected,tags});setDialog(null)})}>{t('globalTags')}</button></div>
    {error&&<p role="alert">{error}</p>}
   </Modal>}
